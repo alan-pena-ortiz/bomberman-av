@@ -554,4 +554,8 @@ export const PU_ART: Record<number, PixelArt> = {
     pal: { k: K, b: '#e0402e' },
     rows: ['..kkk...', '..kbk...', '..kbk...', '..kbk...', '..kbbkk.', '.kbbbbbk', '.kbbbbbk', '..kkkkk.'],
   },
+  5: {
+    pal: { r: '#ff3b5c', w: '#ffd0dc', d: '#b01a3a' },
+    rows: ['........', '.rr..rr.', 'rwrrrrrr', 'rwrrrrrr', 'rrrrrrrd', '.rrrrrd.', '..rrrd..', '...rd...'],
+  },
 };

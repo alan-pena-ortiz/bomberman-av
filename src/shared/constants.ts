@@ -50,10 +50,22 @@ export const PU_FIRE = 2;
 export const PU_SPEED = 3;
 export const PU_KICK = 4;
 
-/** Temas de mapa (cambia cada ronda): pradera, desierto, hielo, volcán, dulce, noche. */
-export const THEMES = 6;
-/** Densidad de bloques por tema. */
-export const THEME_DENSITY = [0.72, 0.64, 0.7, 0.62, 0.78, 0.68];
+export const PU_HEART = 5; // vida extra (solo aparece en eventos)
+export const MAX_LIVES = 5;
+
+/** Escenarios visuales (se eligen al azar cada ronda). */
+export const THEMES = 10;
+/** Formas de mapa (se eligen al azar cada ronda). */
+export const LAYOUTS = 12;
+/** Reglas especiales de ronda (0 = ninguna). */
+export const RULES = 9;
+
+// Suelos especiales
+export const F_NONE = 0;
+export const F_ICE = 1; // hielo: rápido
+export const F_MUD = 2; // lodo / arenas movedizas: lento
+export const F_BUSH = 3; // arbusto: esconde a quien pasa
+export const F_PORTAL = 4; // portal: te lleva a su pareja
 
 export const SPAWNS: ReadonlyArray<readonly [number, number]> = [
   [1, 1],

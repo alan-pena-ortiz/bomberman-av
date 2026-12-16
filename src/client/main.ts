@@ -1,6 +1,10 @@
-import { TICK_MS, WINS_TO_MATCH, MAX_PLAYERS, SNAPSHOT_EVERY, THEMES } from '../shared/constants.ts';
+import { TICK_MS, WINS_TO_MATCH, MAX_PLAYERS, SNAPSHOT_EVERY, sec } from '../shared/constants.ts';
 import { CHARACTERS, CHAR_IDS, getChar, isCharId, type CharId } from '../shared/characters.ts';
 import { createGame, step, movePlayer, NO_INPUT } from '../shared/game.ts';
+import { randomMap } from '../shared/maps.ts';
+import { startEvent, EVENT_KINDS } from '../shared/events.ts';
+import type { MapEventKind } from '../shared/types.ts';
+const DEBUG_EVENTS = (new URLSearchParams(location.search).get('ev') ?? '').split(',').filter((k): k is MapEventKind => (EVENT_KINDS as string[]).includes(k));
 import { botInput, createBrain, type Brain } from '../shared/bot.ts';
 import { decodeState, type RoomMember, type ServerMsg, type WireState } from '../shared/protocol.ts';
 import type { Entrant, GameEvent, GameState, Input, Player } from '../shared/types.ts';
@@ -149,6 +153,12 @@ function playEvents(events: GameEvent[]): void {
       case 'crush': sfx.crush(); break;
       case 'respawn': sfx.respawn(); break;
       case 'event': sfx.alarm(); break;
+      case 'warp': sfx.warp(); break;
+      case 'evhit':
+        if (e.kind === 'storm') sfx.zap();
+        else if (e.kind === 'swap') sfx.warp();
+        else if (e.kind === 'grow') sfx.grow();
+        break;
     }
   }
 }
@@ -193,10 +203,8 @@ class LocalSession implements Session {
   private roundDone = false;
   private timer = 0;
 
-  // ?theme=N en la URL fija el escenario inicial (para probar).
-  private themeBase = Number(new URLSearchParams(location.search).get('theme') ?? NaN) >= 0
-    ? Number(new URLSearchParams(location.search).get('theme')) % THEMES
-    : Math.floor(Math.random() * THEMES);
+  private lastMap: { theme: number; layout: number } | null = null;
+  private dbgIdx = 0;
   constructor(name: string, char: CharId, bots: number) {
     this.entrants = [{ id: 1, name, char }];
     const free = CHAR_IDS.filter((c) => c !== char).sort(() => Math.random() - 0.5);
@@ -208,7 +216,11 @@ class LocalSession implements Session {
   startRound(): void {
     this.round++;
     this.roundDone = false;
-    this.curr = createGame(this.entrants, (Math.random() * 2 ** 31) | 0, (this.themeBase + this.round - 1) % THEMES);
+    this.lastMap = randomMap(this.lastMap);
+    // ?theme=N&layout=N en la URL fijan el mapa (para probar)
+    const q = new URLSearchParams(location.search);
+    const fix = (k: string, v: number) => (q.has(k) ? Number(q.get(k)) : v);
+    this.curr = createGame(this.entrants, (Math.random() * 2 ** 31) | 0, { theme: fix('theme', this.lastMap.theme), layout: fix('layout', this.lastMap.layout) });
     this.prev = null;
     this.brains.clear();
     for (const e of this.entrants.slice(1)) this.brains.set(e.id, createBrain((Math.random() * 1e9) | 0));
@@ -219,6 +231,9 @@ class LocalSession implements Session {
     const s = this.curr;
     if (!s || s.phase === 'over') return;
     this.prev = { bombs: s.bombs.map((b) => ({ ...b })), players: s.players.map((p) => ({ ...p })) };
+    // ?ev=storm,fog,... fuerza eventos seguidos (para probar)
+    const dbg = DEBUG_EVENTS;
+    if (dbg.length && !s.ev && s.tick > sec(2.5)) startEvent(s, dbg[this.dbgIdx++ % dbg.length]);
     const inputs: Record<number, Input> = { 1: input };
     for (const p of s.players) {
       const brain = this.brains.get(p.id);
@@ -729,11 +744,13 @@ $('btn-quit').onclick = () => {
 const muteBtn = $('btn-mute');
 const syncMute = () => (muteBtn.textContent = sfx.muted ? '🔇' : '🔊');
 muteBtn.onclick = () => {
-  sfx.unlock();
   sfx.toggle();
   syncMute();
 };
 syncMute();
+// Cualquier toque revive el audio (iOS lo suspende al silenciar, cambiar de app, etc.).
+for (const ev of ['touchend', 'pointerup', 'keydown']) document.addEventListener(ev, () => sfx.unlock(), { capture: true, passive: true });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) sfx.wake(); });
 
 // ---------------------------------------------------------------- bucle principal
 

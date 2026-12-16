@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createGame, step, tileAt, NO_INPUT } from '../src/shared/game.ts';
+import { EVENT_KINDS } from '../src/shared/events.ts';
 import { createBrain, botInput } from '../src/shared/bot.ts';
-import { W, H, T_WALL, T_EMPTY, T_BLOCK, FUSE_TICKS, RIGHT, LEFT, DOWN, PU_FIRE, SUDDEN_DEATH_TICK, LIVES, RESPAWN_TICKS, BASE_SPEED, TICK_RATE, sec } from '../src/shared/constants.ts';
+import { W, H, T_WALL, T_EMPTY, T_BLOCK, FUSE_TICKS, RIGHT, LEFT, DOWN, PU_FIRE, SUDDEN_DEATH_TICK, LIVES, RESPAWN_TICKS, BASE_SPEED, TICK_RATE, sec, LAYOUTS, THEMES, SPAWNS, F_PORTAL } from '../src/shared/constants.ts';
 
 /** Ticks para recorrer una casilla a velocidad base. */
 const TILE = Math.ceil(1 / BASE_SPEED);
@@ -10,7 +11,7 @@ import { CHAR_IDS, type CharId } from '../src/shared/characters.ts';
 import type { GameState, Input } from '../src/shared/types.ts';
 import { encodeState, decodeState } from '../src/shared/protocol.ts';
 
-const two = () => createGame([{ id: 1, name: 'A', char: 'finn' }, { id: 2, name: 'B', char: 'jake' }], 42);
+const two = () => createGame([{ id: 1, name: 'A', char: 'finn' }, { id: 2, name: 'B', char: 'jake' }], 42, { plain: true });
 
 function clearAll(s: GameState) {
   for (let i = 0; i < s.grid.length; i++) if (s.grid[i] === T_BLOCK) s.grid[i] = T_EMPTY;
@@ -104,7 +105,7 @@ test('habilidad de Finn: salto de 2 casillas sobre un bloque', () => {
 });
 
 test('escudo de Steven aguanta una explosión', () => {
-  const s = createGame([{ id: 1, name: 'A', char: 'steven' }, { id: 2, name: 'B', char: 'jake' }], 1);
+  const s = createGame([{ id: 1, name: 'A', char: 'steven' }, { id: 2, name: 'B', char: 'jake' }], 1, { plain: true });
   clearAll(s);
   step(s, { 1: { dir: 0, bomb: true, ability: true } });
   run(s, FUSE_TICKS);
@@ -192,7 +193,7 @@ test('el ganador es el último con vidas, aunque esté esperando reaparecer', ()
 });
 
 function duo(char: CharId, other: CharId = 'finn') {
-  const s = createGame([{ id: 1, name: 'A', char }, { id: 2, name: 'B', char: other }], 7);
+  const s = createGame([{ id: 1, name: 'A', char }, { id: 2, name: 'B', char: other }], 7, { plain: true });
   clearAll(s);
   return s;
 }
@@ -251,7 +252,7 @@ test('Coraje corre más rápido con pánico', () => {
 
 test('todas las habilidades se pueden usar sin romper nada', () => {
   for (const c of CHAR_IDS) {
-    const s = createGame([{ id: 1, name: 'A', char: c }, { id: 2, name: 'B', char: 'finn' }], 3);
+    const s = createGame([{ id: 1, name: 'A', char: c }, { id: 2, name: 'B', char: 'finn' }], 3, { plain: true });
     s.players[1].x = 3; s.players[1].y = 1;
     s.powerups.push({ x: 2, y: 1, kind: PU_FIRE });
     s.players[0].facing = RIGHT;
@@ -262,29 +263,91 @@ test('todas las habilidades se pueden usar sin romper nada', () => {
   }
 });
 
-test('eventos sorpresa: aparecen los tres tipos y hacen lo suyo', () => {
+test('mapas: todas las formas y escenarios dejan las salidas libres y todo conectado', () => {
+  for (let layout = 0; layout < LAYOUTS; layout++) {
+    for (let seed = 1; seed <= 12; seed++) {
+      const s = createGame([0, 1, 2, 3].map((i) => ({ id: i + 1, name: 'p' + i, char: CHAR_IDS[i] })), seed * 7 + layout, { layout, theme: seed % THEMES });
+      assert.equal(s.layout, layout);
+      for (const [x, y] of SPAWNS) {
+        assert.equal(tileAt(s, x, y), T_EMPTY, `salida tapada L${layout}`);
+        const exits = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dy]) => tileAt(s, x + dx, y + dy) === T_EMPTY).length;
+        assert.ok(exits >= 2, `salida sin espacio L${layout} s${seed}`);
+      }
+      // todo lo que no es muro se alcanza desde la salida 1 (rompiendo bloques)
+      const seen = new Set([SPAWNS[0][1] * W + SPAWNS[0][0]]);
+      const queue = [...seen];
+      while (queue.length) {
+        const c = queue.pop()!;
+        for (const d of [1, -1, W, -W]) {
+          const n = c + d;
+          if (!seen.has(n) && s.grid[n] !== T_WALL) { seen.add(n); queue.push(n); }
+        }
+      }
+      for (let i = 0; i < W * H; i++) if (s.grid[i] !== T_WALL) assert.ok(seen.has(i), `casilla aislada L${layout}`);
+      assert.equal(s.portals.length % 2, 0);
+      for (const t of s.portals) assert.equal(s.grid[t], T_EMPTY);
+    }
+  }
+});
+
+test('eventos sorpresa: salen los 25 y hacen lo suyo', () => {
   const seen = new Set<string>();
-  for (let seed = 1; seed < 40 && seen.size < 3; seed++) {
-    const s = createGame([{ id: 1, name: 'A', char: 'finn' }, { id: 2, name: 'B', char: 'jake' }], seed, seed);
-    assert.equal(s.theme, seed % 6);
-    while (s.tick < SUDDEN_DEATH_TICK - sec(5) && s.ending === 0) {
+  for (let seed = 1; seed < 400 && seen.size < EVENT_KINDS.length; seed++) {
+    const s = createGame([{ id: 1, name: 'A', char: 'finn' }, { id: 2, name: 'B', char: 'jake' }, { id: 3, name: 'C', char: 'ben' }], seed);
+    const brains = s.players.map((p) => createBrain(seed * 3 + p.id));
+    while (s.tick < SUDDEN_DEATH_TICK - sec(5) && s.phase === 'play') {
       const blocks = s.grid.filter((t) => t === T_BLOCK).length;
       const pus = s.powerups.length;
-      step(s, {});
+      const inputs: Record<number, Input> = {};
+      s.players.forEach((p, i) => (inputs[p.id] = p.alive ? botInput(s, p, brains[i]) : NO_INPUT));
+      step(s, inputs);
       const ev = s.events.find((e) => e.e === 'event');
-      if (ev && ev.e === 'event') {
-        seen.add(ev.kind);
-        assert.ok(s.ev && s.ev.tiles.length > 0);
-        if (ev.kind === 'rain') assert.ok(s.powerups.length >= pus + s.ev.tiles.length);
-        if (ev.kind === 'quake') assert.ok(s.grid.filter((t) => t === T_BLOCK).length < blocks);
-        if (ev.kind === 'meteor') {
-          const tiles = [...s.ev.tiles];
-          run(s, s.ev.boom - s.tick + 1);
-          // explotaron: hay fuego en cada casilla marcada
-          for (const t of tiles) assert.ok(s.flames.some((f) => f.x + f.y * W === t), 'meteorito sin fuego');
-        }
+      if (!ev || ev.e !== 'event' || !s.ev) continue;
+      seen.add(ev.kind);
+      if (ev.kind === 'rain') assert.ok(s.powerups.length >= pus + s.ev.tiles.length);
+      if (ev.kind === 'quake') assert.ok(s.grid.filter((t) => t === T_BLOCK).length < blocks);
+      if (ev.kind === 'allkick') assert.ok(s.players.every((p) => p.kick));
+      if (ev.kind === 'meteor' && s.ev.tiles.length) {
+        const tiles = [...s.ev.tiles];
+        run(s, s.ev.boom - s.tick + 1);
+        for (const t of tiles) assert.ok(s.flames.some((f) => f.x + f.y * W === t) || s.grid[t] === T_WALL, 'meteorito sin fuego');
+      }
+      if (ev.kind === 'storm') {
+        const tiles = [...s.ev.tiles];
+        run(s, s.ev.boom - s.tick + 1);
+        for (const t of tiles) assert.ok(s.flames.some((f) => f.x + f.y * W === t) || s.grid[t] === T_WALL, 'rayo sin fuego');
       }
     }
   }
-  assert.deepEqual([...seen].sort(), ['meteor', 'quake', 'rain']);
+  assert.deepEqual([...seen].sort(), [...EVENT_KINDS].sort());
+});
+
+test('portales: al pisar uno sales por el otro', () => {
+  const s = two();
+  clearAll(s);
+  const a = 1 * W + 5;
+  const b = 11 * W + 9;
+  s.floor[a] = s.floor[b] = F_PORTAL;
+  s.portals = [a, b];
+  const p = s.players[0];
+  for (let i = 0; i < 4 * TILE && !(p.x === 9 && p.y === 11); i++) step(s, { 1: { dir: RIGHT, bomb: false, ability: false } });
+  assert.deepEqual([p.x, p.y], [9, 11]);
+  // al salir no rebota de regreso
+  step(s, { 1: NO_INPUT });
+  assert.deepEqual([p.x, p.y], [9, 11]);
+});
+
+test('controles al revés y modo fantasma', () => {
+  const s = two();
+  clearAll(s);
+  const p = s.players[0];
+  s.ev = { kind: 'invert', at: 0, boom: 0, until: 1e9, tiles: [], dir: 0 };
+  p.x = 3; p.y = 1;
+  run(s, 3, { 1: { dir: RIGHT, bomb: false, ability: false } });
+  assert.ok(p.x < 3, 'con controles al revés, derecha va a la izquierda');
+  s.ev = { kind: 'ghost', at: 0, boom: 0, until: 1e9, tiles: [], dir: 0 };
+  s.grid[1 * W + 4] = T_BLOCK;
+  p.x = 3; p.y = 1;
+  run(s, TILE + 2, { 1: { dir: RIGHT, bomb: false, ability: false } });
+  assert.ok(p.x > 3.5, 'el fantasma atraviesa bloques');
 });

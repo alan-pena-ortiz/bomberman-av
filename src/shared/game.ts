@@ -2,9 +2,11 @@ import {
   W, H, sec, FUSE_TICKS, QUICK_FUSE_TICKS, FLAME_TICKS, SLIDE_TICKS, BASE_SPEED, SPEED_STEP, MAX_SPEED,
   START_BOMBS, START_FIRE, MAX_BOMBS, MAX_FIRE, SUDDEN_DEATH_TICK, BOOST_MULT, LIVES, RESPAWN_TICKS, RESPAWN_INVULN, SUDDEN_DEATH_EVERY, END_DELAY_TICKS,
   T_EMPTY, T_WALL, T_BLOCK, NONE, UP, DOWN, LEFT, RIGHT, DX, DY, PU_BOMB, PU_FIRE, PU_SPEED, PU_KICK, SPAWNS,
-  THEMES, THEME_DENSITY,
+  THEMES, LAYOUTS, PU_HEART, MAX_LIVES, F_ICE, F_MUD, F_PORTAL,
 } from './constants.ts';
-import type { Bomb, Entrant, GameState, Input, MapEventKind, Player } from './types.ts';
+import type { Bomb, Entrant, GameState, Input, Player } from './types.ts';
+import { buildMap, addFeatures, pickRule, RULE_LOOT, RULE_CHAOS } from './maps.ts';
+import { mapEvents, evOn, effDir, fuseFor } from './events.ts';
 import { getChar } from './characters.ts';
 
 export const NO_INPUT: Input = { dir: NONE, bomb: false, ability: false };
@@ -32,38 +34,36 @@ export const SPIRAL: ReadonlyArray<readonly [number, number]> = (() => {
   return out;
 })();
 
-export function createGame(entrants: Entrant[], seed: number, theme = -1): GameState {
+export interface MapChoice {
+  theme?: number; // -1 o ausente = al azar
+  layout?: number;
+  /** Mapa clásico sin suelos especiales, reglas ni eventos (pruebas). */
+  plain?: boolean;
+}
+
+export function createGame(entrants: Entrant[], seed: number, choice: MapChoice | number = {}): GameState {
+  const c = typeof choice === 'number' ? { theme: choice } : choice;
   const s: GameState = {
     tick: 0, grid: new Array(W * H).fill(T_EMPTY), players: [], bombs: [], flames: [], powerups: [],
     rng: seed | 0, nextId: 1, phase: 'play', winner: null, ending: 0, sd: 0, events: [],
-    theme: 0, ev: null, nextEv: 0,
+    theme: 0, ev: null, nextEv: 0, lastEv: '', layout: 0, rule: 0, floor: [], portals: [],
   };
-  s.theme = theme >= 0 ? theme % THEMES : Math.floor(rand(s) * THEMES);
-  s.nextEv = sec(16 + rand(s) * 8);
-  const density = THEME_DENSITY[s.theme];
-  // Cada tema tiene su forma: el volcán deja una plaza al centro y la noche abre una cruz.
-  const open = (x: number, y: number) =>
-    (s.theme === 3 && Math.abs(x - 7) <= 1 && Math.abs(y - 6) <= 1) ||
-    (s.theme === 5 && (x === 7 || y === 6) && rand(s) < 0.7);
-  const safe = new Set<number>();
-  for (const [sx, sy] of SPAWNS) {
-    for (const [dx, dy] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) safe.add((sy + dy) * W + sx + dx);
-  }
-  for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) {
-      const i = y * W + x;
-      if (x === 0 || y === 0 || x === W - 1 || y === H - 1 || (x % 2 === 0 && y % 2 === 0)) s.grid[i] = T_WALL;
-      else if (!safe.has(i) && !open(x, y) && rand(s) < density) s.grid[i] = T_BLOCK;
-    }
-  }
+  s.theme = c.theme !== undefined && c.theme >= 0 ? c.theme % THEMES : Math.floor(rand(s) * THEMES);
+  s.layout = c.layout !== undefined && c.layout >= 0 ? c.layout % LAYOUTS : Math.floor(rand(s) * LAYOUTS);
+  if (c.plain) s.layout = 0;
+  buildMap(s);
+  addFeatures(s);
+  if (c.plain) { s.floor.fill(0); s.portals = []; s.powerups = []; }
   entrants.slice(0, SPAWNS.length).forEach((e, slot) => {
     const [x, y] = SPAWNS[slot];
     s.players.push({
       id: e.id, slot, name: e.name, char: e.char, x, y, facing: DOWN, moving: false, alive: true, deadAt: -1,
       bombs: START_BOMBS, fire: START_FIRE, speed: BASE_SPEED, kick: false, cd: 0, invuln: 0, shield: 0, fly: 0,
-      stun: 0, hide: 0, boost: 0, lives: LIVES, respawnAt: -1, ack: 0,
+      stun: 0, hide: 0, boost: 0, lives: LIVES, respawnAt: -1, ack: 0, port: -1,
     });
   });
+  if (!c.plain) pickRule(s);
+  s.nextEv = c.plain ? 1e9 : s.rule === RULE_CHAOS ? sec(6 + rand(s) * 3) : sec(10 + rand(s) * 6);
   return s;
 }
 
@@ -83,6 +83,17 @@ function overlaps(p: Player, x: number, y: number, r = 0.999): boolean {
 /** Velocidad efectiva (con el pánico de Coraje). */
 export function speedOf(p: Player): number {
   return p.boost > 0 ? q(p.speed * BOOST_MULT) : p.speed;
+}
+
+/** Velocidad real en el mapa: suelo (hielo, lodo) y eventos (turbo, cámara lenta). */
+export function moveSpeed(s: GameState, p: Player): number {
+  let v = speedOf(p);
+  const f = s.floor[Math.round(p.y) * W + Math.round(p.x)];
+  if (f === F_ICE || evOn(s, 'rink')) v *= 1.35;
+  else if (f === F_MUD && p.fly === 0) v *= 0.6;
+  if (evOn(s, 'turbo')) v *= 1.5;
+  if (evOn(s, 'slowmo')) v *= 0.6;
+  return q(v);
 }
 
 /** Casillas que alcanzaría la explosión de una bomba. */
@@ -173,7 +184,7 @@ export function blockedFor(s: GameState, p: Player, tx: number, ty: number): boo
   const t = tileAt(s, tx, ty);
   if (t === T_WALL) return true;
   if (p.fly > 0) return false;
-  if (t === T_BLOCK) return true;
+  if (t === T_BLOCK) return !evOn(s, 'ghost');
   const b = bombAt(s, tx, ty);
   return !!b && !b.passers.includes(p.id);
 }
@@ -183,12 +194,13 @@ export function blockedFor(s: GameState, p: Player, tx: number, ty: number): boo
  * (se usa para la predicción en el cliente).
  */
 export function movePlayer(s: GameState, p: Player, dir: number, effects: boolean): void {
+  dir = effDir(s, dir);
   if (dir === NONE) return;
   const horiz = dir === LEFT || dir === RIGHT;
   const d = dir === RIGHT || dir === DOWN ? 1 : -1;
   let along = horiz ? p.x : p.y;
   let across = horiz ? p.y : p.x;
-  let speed = speedOf(p);
+  let speed = moveSpeed(s, p);
   const free = (a: number, b: number) => !(horiz ? blockedFor(s, p, a, b) : blockedFor(s, p, b, a));
   const write = () => {
     if (horiz) { p.x = q(along); p.y = q(across); } else { p.y = q(along); p.x = q(across); }
@@ -230,89 +242,51 @@ export function movePlayer(s: GameState, p: Player, dir: number, effects: boolea
   }
   along = next;
   write();
+  teleport(s, p, effects);
+}
+
+/** Portales: al llegar al centro de uno, sales por su pareja. */
+function teleport(s: GameState, p: Player, effects: boolean): void {
+  const tx = Math.round(p.x);
+  const ty = Math.round(p.y);
+  const ti = ty * W + tx;
+  if (s.floor[ti] !== F_PORTAL) { p.port = -1; return; }
+  if (p.port === ti || Math.abs(p.x - tx) > 0.3 || Math.abs(p.y - ty) > 0.3) return;
+  const k = s.portals.indexOf(ti);
+  if (k < 0) return;
+  const dest = s.portals[k ^ 1];
+  if (dest === undefined) return;
+  const dx = dest % W;
+  const dy = Math.floor(dest / W);
+  if (tileAt(s, dx, dy) !== T_EMPTY || bombAt(s, dx, dy)) { p.port = ti; return; }
+  p.x = dx;
+  p.y = dy;
+  p.port = dest;
+  if (effects) s.events.push({ e: 'warp', id: p.id });
 }
 
 export function placeBomb(s: GameState, p: Player, x: number, y: number, fuse = FUSE_TICKS, slide = NONE, ignoreCap = false): boolean {
   if (!ignoreCap && s.bombs.filter((b) => b.owner === p.id).length >= p.bombs) return false;
   if (tileAt(s, x, y) !== T_EMPTY || bombAt(s, x, y)) return false;
   const passers = s.players.filter((o) => o.alive && overlaps(o, x, y)).map((o) => o.id);
-  s.bombs.push({ id: s.nextId++, owner: p.id, x, y, fuse, range: p.fire, passers, slide, slideT: 0 });
+  if (fuse === FUSE_TICKS) fuse = fuseFor(s);
+  const range = evOn(s, 'giant') ? p.fire + 3 : p.fire;
+  s.bombs.push({ id: s.nextId++, owner: p.id, x, y, fuse, range, passers, slide, slideT: 0 });
   s.events.push({ e: 'place', x, y });
   return true;
 }
 
-function addFlame(s: GameState, x: number, y: number, spawn: number): void {
+export function addFlame(s: GameState, x: number, y: number, spawn: number): void {
   const f = s.flames.find((f) => f.x === x && f.y === y);
   if (f) { f.t = FLAME_TICKS; if (spawn) f.spawn = spawn; }
   else s.flames.push({ x, y, t: FLAME_TICKS, spawn });
 }
 
-function rollPowerup(s: GameState): number {
-  if (rand(s) > 0.38) return 0;
+export function rollPowerup(s: GameState): number {
+  const chance = evOn(s, 'jackpot') ? 0.85 : s.rule === RULE_LOOT ? 0.62 : 0.38;
+  if (rand(s) > chance) return 0;
   const r = rand(s);
   return r < 0.36 ? PU_BOMB : r < 0.72 ? PU_FIRE : r < 0.9 ? PU_SPEED : PU_KICK;
-}
-
-function freeTiles(s: GameState, kind: 'empty' | 'block'): number[] {
-  const out: number[] = [];
-  for (let y = 1; y < H - 1; y++) {
-    for (let x = 1; x < W - 1; x++) {
-      const t = tileAt(s, x, y);
-      if (kind === 'block' ? t === T_BLOCK : t === T_EMPTY && !bombAt(s, x, y) && !s.powerups.some((p) => p.x === x && p.y === y)) out.push(y * W + x);
-    }
-  }
-  return out;
-}
-
-function pick(s: GameState, list: number[], n: number): number[] {
-  const a = [...list];
-  const out: number[] = [];
-  while (out.length < n && a.length) out.push(a.splice(Math.floor(rand(s) * a.length), 1)[0]);
-  return out;
-}
-
-/**
- * Eventos sorpresa (deterministas, así todos los ven igual en línea):
- * lluvia de meteoritos (aviso de 2 s y explotan), lluvia de power-ups y terremoto
- * (se caen bloques al azar y pueden dejar power-ups).
- */
-function mapEvents(s: GameState): void {
-  const ev = s.ev;
-  if (ev) {
-    if (ev.kind === 'meteor' && s.tick === ev.boom) {
-      for (const t of ev.tiles) {
-        const x = t % W;
-        const y = Math.floor(t / W);
-        if (tileAt(s, x, y) === T_WALL) continue;
-        const b = bombAt(s, x, y);
-        if (b) b.fuse = 0;
-        else s.bombs.push({ id: s.nextId++, owner: 0, x, y, fuse: 0, range: 1, passers: [], slide: NONE, slideT: 0 });
-      }
-    }
-    if (s.tick > Math.max(ev.boom, ev.at + sec(2.5))) s.ev = null;
-    return;
-  }
-  if (s.ending > 0 || s.tick < s.nextEv || s.tick > SUDDEN_DEATH_TICK - sec(6)) return;
-  s.nextEv = s.tick + sec(22 + rand(s) * 10);
-  const r = rand(s);
-  const kind: MapEventKind = r < 0.45 ? 'meteor' : r < 0.75 ? 'rain' : 'quake';
-  let tiles: number[] = [];
-  if (kind === 'meteor') tiles = pick(s, freeTiles(s, 'empty'), 5);
-  else if (kind === 'rain') {
-    tiles = pick(s, freeTiles(s, 'empty').filter((t) => !s.players.some((p) => p.alive && Math.round(p.x) + Math.round(p.y) * W === t)), 4);
-    const kinds = [PU_BOMB, PU_FIRE, PU_SPEED, PU_KICK];
-    for (const t of tiles) s.powerups.push({ x: t % W, y: Math.floor(t / W), kind: kinds[Math.floor(rand(s) * kinds.length)] });
-  } else {
-    const blocks = freeTiles(s, 'block');
-    tiles = pick(s, blocks, Math.ceil(blocks.length * 0.3));
-    for (const t of tiles) {
-      s.grid[t] = T_EMPTY;
-      if (rand(s) < 0.2) s.powerups.push({ x: t % W, y: Math.floor(t / W), kind: rollPowerup(s) || PU_FIRE });
-    }
-  }
-  if (!tiles.length) return;
-  s.ev = { kind, at: s.tick, boom: kind === 'meteor' ? s.tick + sec(2) : s.tick, tiles };
-  s.events.push({ e: 'event', kind });
 }
 
 function detonate(s: GameState): void {
@@ -348,6 +322,7 @@ export function applyPowerup(p: Player, kind: number): void {
   else if (kind === PU_FIRE) p.fire = Math.min(MAX_FIRE, p.fire + 1);
   else if (kind === PU_SPEED) p.speed = Math.min(MAX_SPEED, q(p.speed + SPEED_STEP));
   else if (kind === PU_KICK) p.kick = true;
+  else if (kind === PU_HEART) p.lives = Math.min(MAX_LIVES, p.lives + 1);
 }
 
 function useAbility(s: GameState, p: Player): boolean {
@@ -551,7 +526,7 @@ export function step(s: GameState, inputs: Record<number, Input | undefined>): v
     }
     p.moving = inp.dir !== NONE;
     if (inp.dir !== NONE) {
-      p.facing = inp.dir;
+      p.facing = effDir(s, inp.dir);
       movePlayer(s, p, inp.dir, true);
     }
     if (inp.bomb) placeBomb(s, p, Math.round(p.x), Math.round(p.y));
@@ -566,6 +541,7 @@ export function step(s: GameState, inputs: Record<number, Input | undefined>): v
     if (pi >= 0) {
       const [pu] = s.powerups.splice(pi, 1);
       applyPowerup(p, pu.kind);
+      if (evOn(s, 'double') && pu.kind !== PU_HEART) applyPowerup(p, pu.kind);
       s.events.push({ e: 'pick', id: p.id, kind: pu.kind });
     }
   }
@@ -584,7 +560,9 @@ export function step(s: GameState, inputs: Record<number, Input | undefined>): v
         });
       } else b.slide = NONE;
     }
-    b.fuse--;
+    // bombas congeladas no avanzan; en cámara lenta la mecha va a la mitad
+    if (!evOn(s, 'freeze') && !(evOn(s, 'slowmo') && s.tick % 2 === 0)) b.fuse--;
+    else if (b.fuse <= 0) b.fuse = 0;
   }
   mapEvents(s);
   detonate(s);

@@ -31,13 +31,13 @@ export type ServerMsg =
   | { t: 'roundOver'; winner: number; wins: Record<number, number>; match: boolean }
   | { t: 'error'; msg: string };
 
-export type WireState = Omit<GameState, 'grid' | 'rng' | 'nextId'> & { grid: string };
+export type WireState = Omit<GameState, 'grid' | 'floor' | 'rng' | 'nextId'> & { grid: string; floor: string };
 
 export function encodeState(s: GameState): WireState {
-  const { rng: _r, nextId: _n, grid, ...rest } = s;
-  return { ...rest, grid: grid.join('') };
+  const { rng: _r, nextId: _n, grid, floor, ...rest } = s;
+  return { ...rest, grid: grid.join(''), floor: floor.join('') };
 }
 
 export function decodeState(w: WireState): GameState {
-  return { ...w, grid: Array.from(w.grid, Number), rng: 0, nextId: 0 };
+  return { ...w, grid: Array.from(w.grid, Number), floor: Array.from(w.floor ?? '', Number), rng: 0, nextId: 0 };
 }

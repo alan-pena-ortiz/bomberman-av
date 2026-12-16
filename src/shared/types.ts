@@ -31,6 +31,7 @@ export interface Player {
   lives: number; // vidas restantes, contando la actual
   respawnAt: number; // tick en que reaparece (-1 = no reaparece)
   ack: number;
+  port: number; // portal por el que acaba de salir (-1 = ninguno)
 }
 
 export interface Bomb {
@@ -68,15 +69,22 @@ export type GameEvent =
   | { e: 'kick'; x: number; y: number }
   | { e: 'shield'; id: number }
   | { e: 'crush'; x: number; y: number }
-  | { e: 'event'; kind: MapEventKind };
+  | { e: 'event'; kind: MapEventKind }
+  | { e: 'evhit'; kind: MapEventKind }
+  | { e: 'warp'; id: number };
 
 /** Eventos sorpresa a media ronda. */
-export type MapEventKind = 'meteor' | 'rain' | 'quake';
+export type MapEventKind =
+  | 'meteor' | 'rain' | 'quake' | 'fog' | 'giant' | 'turbo' | 'slowmo' | 'grow' | 'bombrain' | 'swap'
+  | 'treasure' | 'ghost' | 'invert' | 'storm' | 'allkick' | 'shortfuse' | 'wind' | 'bigbomb' | 'heart'
+  | 'blessing' | 'portals' | 'rink' | 'jackpot' | 'freeze' | 'double';
 export interface MapEvent {
   kind: MapEventKind;
   at: number; // tick en que empezó
-  boom: number; // tick del impacto (meteoritos)
+  boom: number; // tick en que se resuelve el aviso (= at si no hay aviso)
+  until: number; // tick en que termina el efecto (= at si es instantáneo)
   tiles: number[]; // casillas afectadas (y*W+x)
+  dir: number; // dirección (viento)
 }
 
 export interface GameState {
@@ -99,6 +107,16 @@ export interface GameState {
   ev: MapEvent | null;
   /** Tick del próximo evento sorpresa. */
   nextEv: number;
+  /** Último evento (para no repetirlo seguido). */
+  lastEv: string;
+  /** Forma del mapa (0..LAYOUTS-1). */
+  layout: number;
+  /** Regla especial de la ronda (0 = ninguna). */
+  rule: number;
+  /** Suelos especiales por casilla (F_*). */
+  floor: number[];
+  /** Portales en parejas: [a0, b0, a1, b1, ...]. */
+  portals: number[];
 }
 
 export interface Input {

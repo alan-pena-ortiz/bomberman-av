@@ -1,4 +1,6 @@
-import { W, H, SLOT_COLORS, T_WALL, T_BLOCK, SUDDEN_DEATH_TICK, TICK_RATE, WINS_TO_MATCH, LIVES, sec } from '../shared/constants.ts';
+import { W, H, SLOT_COLORS, T_WALL, T_BLOCK, SUDDEN_DEATH_TICK, TICK_RATE, WINS_TO_MATCH, LIVES, sec, F_ICE, F_MUD, F_BUSH, DX, DY } from '../shared/constants.ts';
+import { EVENT_INFO, evOn } from '../shared/events.ts';
+import { LAYOUT_NAMES, RULE_NAMES } from '../shared/maps.ts';
 import { getChar } from '../shared/characters.ts';
 import type { GameState, Player } from '../shared/types.ts';
 import { charSprite, puSprite, themeTiles, THEME_INFO } from './sprites.ts';
@@ -132,6 +134,10 @@ export class Renderer {
   private fx: { x: number; y: number; vx: number; vy: number; life: number; max: number; color: string; size: number; g: number }[] = [];
   private amb: { x: number; y: number; vx: number; vy: number; s: number; ph: number }[] = [];
   private ambKey = '';
+  private flash = 0; // destello blanco (rayos, cambio de lugares)
+  private pAlpha = 1; // transparencia de los jugadores (modo fantasma)
+  private confettiDone = false;
+  private wind: { x: number; y: number; l: number }[] = [];
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -201,7 +207,8 @@ export class Renderer {
     ctx.globalAlpha = 1;
 
     // Tablero: se redibuja solo cuando cambia (bloques rotos, muerte súbita, tema).
-    const key = s.grid.join('') + T + this.dpr + '|' + theme;
+    const floor = s.floor ?? [];
+    const key = s.grid.join('') + T + this.dpr + '|' + theme + '|' + floor.join('');
     if (key !== this.boardKey) {
       this.boardKey = key;
       const c = this.board;
@@ -218,6 +225,25 @@ export class Renderer {
           if (t === T_WALL) g.drawImage(tiles.wall, px, py, T, T);
           else {
             g.drawImage((x + y) % 2 ? tiles.floorA : tiles.floorB, px, py, T, T);
+            const fl = floor[y * W + x];
+            if (fl === F_ICE) {
+              g.fillStyle = 'rgba(190,240,255,0.55)';
+              g.fillRect(px, py, T, T);
+              g.fillStyle = 'rgba(255,255,255,0.7)';
+              g.fillRect(px + T * 0.15, py + T * 0.2, T * 0.35, T * 0.06);
+              g.fillRect(px + T * 0.55, py + T * 0.65, T * 0.25, T * 0.06);
+            } else if (fl === F_MUD) {
+              g.fillStyle = 'rgba(90,55,25,0.75)';
+              g.beginPath();
+              g.ellipse(px + T / 2, py + T / 2, T * 0.5, T * 0.42, 0, 0, Math.PI * 2);
+              g.fill();
+              g.fillStyle = 'rgba(140,95,50,0.8)';
+              g.fillRect(px + T * 0.25, py + T * 0.35, T * 0.12, T * 0.08);
+              g.fillRect(px + T * 0.6, py + T * 0.55, T * 0.1, T * 0.07);
+            } else if (fl === F_BUSH) {
+              g.fillStyle = 'rgba(20,70,25,0.45)';
+              g.fillRect(px, py, T, T);
+            }
             if (t === T_BLOCK) g.drawImage(tiles.block, px, py, T, T);
             else if (y > 0 && s.grid[(y - 1) * W + x] !== 0) g.drawImage(tiles.shadow, px, py, T, T);
           }
@@ -225,6 +251,24 @@ export class Renderer {
       }
     }
     ctx.drawImage(this.board, bx, by, W * T, H * T);
+    this.drawPortals(v, s);
+    if (evOn(s, 'rink')) {
+      ctx.fillStyle = `rgba(180,235,255,${0.22 + 0.05 * Math.sin(v.now / 300)})`;
+      ctx.fillRect(bx, by, W * T, H * T);
+    }
+    if (evOn(s, 'jackpot')) {
+      // destellos dorados sobre los bloques
+      for (let i = 0; i < W * H; i++) {
+        if (s.grid[i] !== T_BLOCK) continue;
+        const ph = (v.now / 400 + i * 1.7) % 3;
+        if (ph > 0.6) continue;
+        ctx.fillStyle = `rgba(255,225,80,${0.9 - ph})`;
+        const sx = bx + ((i % W) + 0.2 + ((i * 7) % 6) / 10) * T;
+        const sy = by + (Math.floor(i / W) + 0.2 + ((i * 3) % 6) / 10) * T;
+        ctx.fillRect(sx - 1, sy - T * 0.1, 2, T * 0.2);
+        ctx.fillRect(sx - T * 0.1, sy - 1, T * 0.2, 2);
+      }
+    }
 
     // Power-ups
     for (const pu of s.powerups) {
@@ -266,12 +310,32 @@ export class Renderer {
       const late = b.fuse < sec(0.75);
       const rate = late ? 40 : 90;
       const pulse = 1 + Math.sin(v.now / rate) * 0.07;
-      const r = T * 0.36 * pulse;
+      const real = s.bombs.find((o) => o.id === b.id);
+      const big = !!real && real.owner === 0 && real.range >= 5;
+      const r = T * (big ? 0.5 : 0.36) * pulse;
+      if (big) {
+        // la bomba gigante marca su alcance
+        ctx.fillStyle = `rgba(255,30,30,${0.3 + 0.15 * Math.sin(v.now / 90)})`;
+        ctx.strokeStyle = 'rgba(255,90,90,0.8)';
+        ctx.lineWidth = 1.5;
+        for (let d = 1; d <= 4; d++) {
+          for (let i = 1; i <= real.range; i++) {
+            const tx = b.x + DX[d] * i;
+            const ty = b.y + DY[d] * i;
+            if (tx < 0 || ty < 0 || tx >= W || ty >= H) break;
+            const t = s.grid[ty * W + tx];
+            if (t === T_WALL) break;
+            ctx.fillRect(bx + tx * T, by + ty * T, T, T);
+            ctx.strokeRect(bx + tx * T + 2, by + ty * T + 2, T - 4, T - 4);
+            if (t === T_BLOCK) break;
+          }
+        }
+      }
       ctx.fillStyle = 'rgba(0,0,0,0.3)';
       ctx.beginPath();
       ctx.ellipse(cx, cy + T * 0.32, T * 0.3, T * 0.1, 0, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = late && Math.floor(v.now / 80) % 2 ? '#5a1010' : '#1d1d2b';
+      ctx.fillStyle = evOn(s, 'freeze') ? '#5a9ad8' : late && Math.floor(v.now / 80) % 2 ? '#5a1010' : '#1d1d2b';
       ctx.beginPath();
       ctx.arc(cx, cy + T * 0.05, r, 0, Math.PI * 2);
       ctx.fill();
@@ -333,7 +397,10 @@ export class Renderer {
         return { p, x, y };
       })
       .sort((a, b) => a.y - b.y);
+    this.pAlpha = evOn(s, 'ghost') ? 0.55 + 0.15 * Math.sin(v.now / 150) : 1;
     for (const { p, x, y } of drawList) this.drawPlayer(v, p, x, y);
+    this.pAlpha = 1;
+    this.drawBushes(v, s, drawList);
 
     // Partículas (escombros, chispas)
     for (const f of this.fx) {
@@ -343,6 +410,8 @@ export class Renderer {
     }
     ctx.globalAlpha = 1;
 
+    this.drawOverlays(v, s, drawList);
+
     // Aviso de vidas al morir
     const me = s.players.find((p) => p.id === v.meId);
     if (me && !me.alive && s.phase === 'play' && s.tick - me.deadAt > sec(0.4)) {
@@ -351,10 +420,21 @@ export class Renderer {
     }
 
     // Cartel de ronda
-    if (s.tick < sec(2)) {
-      ctx.globalAlpha = Math.min(1, (sec(2) - s.tick) / sec(0.75));
-      this.banner(s.tick < sec(1.25) ? `RONDA ${v.round}` : '¡YA!', bx + (W * T) / 2, by + (H * T) / 2, T * 1.3);
-      if (s.tick < sec(1.25)) this.banner(info.name, bx + (W * T) / 2, by + (H * T) / 2 + T * 1.25, T * 0.7, info.accent);
+    if (s.tick < sec(2.2)) {
+      ctx.globalAlpha = Math.min(1, (sec(2.2) - s.tick) / sec(0.6));
+      const mid = by + (H * T) / 2;
+      this.banner(s.tick < sec(1.5) ? `RONDA ${v.round}` : '¡YA!', bx + (W * T) / 2, mid - T * 0.4, T * 1.3);
+      if (s.tick < sec(1.5)) {
+        const layout = LAYOUT_NAMES[s.layout ?? 0] ?? '';
+        this.banner(`${info.name} · ${layout}`, bx + (W * T) / 2, mid + T * 0.85, T * 0.6, info.accent);
+      }
+      ctx.globalAlpha = 1;
+    }
+    // regla especial de la ronda
+    const rule = RULE_NAMES[s.rule ?? 0];
+    if (rule && s.tick < sec(4)) {
+      ctx.globalAlpha = Math.min(1, (sec(4) - s.tick) / sec(0.6));
+      this.pill(rule, bx + (W * T) / 2, by + H * T * 0.82, T * 0.42, '#ffe14d');
       ctx.globalAlpha = 1;
     }
     if (s.tick >= SUDDEN_DEATH_TICK && s.tick < SUDDEN_DEATH_TICK + sec(2.5) && Math.floor(v.now / 200) % 2) {
@@ -378,7 +458,7 @@ export class Renderer {
     const key = info.particle + w + 'x' + h;
     if (key !== this.ambKey) {
       this.ambKey = key;
-      const n = info.particle === 'star' ? 60 : 36;
+      const n = info.particle === 'star' || info.particle === 'warp' ? 60 : info.particle === 'bat' ? 10 : 36;
       this.amb = Array.from({ length: n }, () => ({ x: Math.random() * w, y: Math.random() * h, vx: 0, vy: 0, s: 1 + Math.random() * 2, ph: Math.random() * 6.28 }));
     }
     for (const p of this.amb) {
@@ -394,6 +474,10 @@ export class Renderer {
         case 'ember': vx = Math.sin(now / 400 + p.ph) * 10; vy = -30 * p.s; color = p.ph > 3 ? '#ff6a1f' : '#ffd23f'; size = p.s * 1.8; alpha = 0.8; break;
         case 'sprinkle': vx = 6; vy = 18 * p.s; color = ['#ff8fc8', '#8ad8ff', '#ffe14d', '#9aec9a'][Math.floor(p.ph) % 4]; size = p.s * 2; alpha = 0.7; break;
         case 'star': alpha = 0.3 + 0.7 * Math.abs(Math.sin(now / 600 + p.ph)); color = p.ph > 4 ? '#c8c0ff' : '#ffffff'; size = p.s * 1.4; break;
+        case 'bubble': vx = Math.sin(now / 600 + p.ph) * 10; vy = -18 * p.s; color = '#bff4ff'; size = p.s * 2.4; alpha = 0.45; break;
+        case 'warp': vy = 60 * p.s; color = p.ph > 4 ? '#ffb070' : '#ffffff'; size = p.s * 1.2; alpha = 0.8; break;
+        case 'firefly': vx = Math.sin(now / 900 + p.ph * 3) * 20; vy = Math.cos(now / 1100 + p.ph) * 14; color = '#e8ff7a'; size = p.s * 1.6; alpha = 0.3 + 0.7 * Math.abs(Math.sin(now / 400 + p.ph)); break;
+        case 'bat': vx = 40 + p.s * 10; vy = Math.sin(now / 200 + p.ph) * 25; color = '#0a0410'; size = p.s * 2.6; alpha = 0.85; break;
       }
       p.x += vx * dt;
       p.y += vy * dt;
@@ -403,7 +487,19 @@ export class Renderer {
       if (p.y < -10) p.y = h + 10;
       ctx.globalAlpha = alpha;
       ctx.fillStyle = color;
-      ctx.fillRect(p.x, p.y, size, size);
+      if (info.particle === 'warp') ctx.fillRect(p.x, p.y, Math.max(1, size * 0.6), size * 6);
+      else if (info.particle === 'bat') {
+        const flap = Math.sin(now / 60 + p.ph) * size * 0.5;
+        ctx.fillRect(p.x - size, p.y - flap, size, size * 0.4);
+        ctx.fillRect(p.x + size * 0.4, p.y - flap, size, size * 0.4);
+        ctx.fillRect(p.x, p.y, size * 0.6, size * 0.6);
+      } else if (info.particle === 'bubble') {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, size, 0, Math.PI * 2);
+        ctx.stroke();
+      } else ctx.fillRect(p.x, p.y, size, size);
     }
     ctx.globalAlpha = 1;
   }
@@ -417,18 +513,44 @@ export class Renderer {
       for (const e of s.events) {
         if (e.e === 'boom') booms++;
         if (e.e === 'event' && e.kind === 'quake') this.shakeAmt = Math.max(this.shakeAmt, 16);
-        if (e.e === 'event' && e.kind === 'rain' && s.ev) for (const t of s.ev.tiles) this.burst(t % W + 0.5, Math.floor(t / W) + 0.5, ['#ffe14d', '#ffffff', '#ff8fc8'], 14, 2.5);
+        if (e.e === 'event' && ['rain', 'treasure', 'heart', 'blessing', 'portals'].includes(e.kind) && s.ev) {
+          for (const t of s.ev.tiles) this.burst(t % W + 0.5, Math.floor(t / W) + 0.5, ['#ffe14d', '#ffffff', '#ff8fc8', '#7cf0ff'], 14, 2.5);
+        }
+        if (e.e === 'event' && e.kind === 'bombrain' && s.ev) for (const t of s.ev.tiles) this.burst(t % W + 0.5, Math.floor(t / W) + 0.5, ['#ff5252', '#ffffff'], 8, 2);
+        if (e.e === 'evhit' && e.kind === 'storm') { this.flash = 1; this.shakeAmt = Math.max(this.shakeAmt, 14); }
+        if (e.e === 'evhit' && e.kind === 'swap') {
+          this.flash = 0.7;
+          for (const p of s.players) if (p.alive) this.burst(p.x + 0.5, p.y + 0.5, ['#d08aff', '#ffffff', '#7cf0ff'], 16, 3);
+        }
+        if (e.e === 'evhit' && e.kind === 'meteor') this.shakeAmt = Math.max(this.shakeAmt, 14);
+        if (e.e === 'warp') {
+          const p = s.players.find((o) => o.id === e.id);
+          if (p) this.burst(p.x + 0.5, p.y + 0.5, ['#b08aff', '#ffffff', '#4ad8ff'], 14, 2.5);
+        }
         if (e.e === 'boom') this.burst(e.x + 0.5, e.y + 0.5, ['#ffd23f', '#ff6a1f', '#ffffff'], 6, 3);
       }
       if (booms) this.shakeAmt = Math.max(this.shakeAmt, Math.min(12, 4 + booms * 2.5));
       const g = s.grid;
-      const blockCol = ['#d0843f', '#b8752e', '#f2faff', '#ff8a2a', '#ff7aa8', '#5ad8ff'][s.theme ?? 0] ?? '#d0843f';
+      const blockCol = ['#d0843f', '#b8752e', '#f2faff', '#ff8a2a', '#ff7aa8', '#5ad8ff', '#e8c070', '#e08a2a', '#c0602a', '#ff8a1a'][s.theme ?? 0] ?? '#d0843f';
       if (this.prevGrid && this.prevGrid.length === g.length) {
         for (let i = 0; i < g.length; i++) {
           if (this.prevGrid[i] === T_BLOCK && g[i] !== T_BLOCK && g[i] !== T_WALL) this.burst(i % W + 0.5, Math.floor(i / W) + 0.5, [blockCol, '#3a2a1a', blockCol], 10, 4);
         }
       }
       this.prevGrid = g.slice();
+      // confeti para quien gana la ronda
+      if (s.tick < 5) this.confettiDone = false;
+      const inGame = s.players.filter((p) => p.alive || p.lives > 0);
+      if (!this.confettiDone && s.ending > 0 && inGame.length === 1 && s.players.length > 1) {
+        this.confettiDone = true;
+        const w = inGame[0];
+        const cols = ['#ff5252', '#ffe14d', '#40c4ff', '#69f0ae', '#ff8fc8', '#ffffff', '#b08aff'];
+        for (let i = 0; i < 140; i++) {
+          const max = 2.5 + Math.random() * 1.5;
+          this.fx.push({ x: Math.random() * W, y: -1 - Math.random() * 3, vx: (Math.random() - 0.5) * 2, vy: 2 + Math.random() * 3, life: max, max, color: cols[i % cols.length], size: this.layout.T * (0.12 + Math.random() * 0.1), g: 1.5 });
+        }
+        this.burst(w.x + 0.5, w.y + 0.5, cols, 30, 5);
+      }
     }
     for (const f of this.fx) {
       f.x += f.vx * dt;
@@ -441,7 +563,7 @@ export class Renderer {
   }
 
   private burst(x: number, y: number, colors: string[], n: number, speed: number): void {
-    if (this.fx.length > 400) return;
+    if (this.fx.length > 600) return;
     const T = this.layout.T;
     for (let i = 0; i < n; i++) {
       const a = Math.random() * Math.PI * 2;
@@ -451,19 +573,78 @@ export class Renderer {
     }
   }
 
-  /** Avisos y animaciones de los eventos sorpresa. */
+  /** Portales: remolinos de colores que giran. */
+  private drawPortals(v: View, s: GameState): void {
+    const ports = s.portals ?? [];
+    if (!ports.length) return;
+    const { ctx } = this;
+    const { T, bx, by } = this.layout;
+    const cols = ['#b08aff', '#4ad8ff', '#ff9a3a', '#7cff8a', '#ff7ad8', '#ffe14d'];
+    ports.forEach((t, i) => {
+      const cx = bx + ((t % W) + 0.5) * T;
+      const cy = by + (Math.floor(t / W) + 0.5) * T;
+      const col = cols[(i >> 1) % cols.length];
+      const g = ctx.createRadialGradient(cx, cy, T * 0.05, cx, cy, T * 0.5);
+      g.addColorStop(0, '#ffffff');
+      g.addColorStop(0.35, col);
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(cx - T / 2, cy - T / 2, T, T);
+      ctx.strokeStyle = col;
+      ctx.lineWidth = Math.max(1.5, T * 0.07);
+      for (let k = 0; k < 3; k++) {
+        const a = v.now / 250 + (k * Math.PI * 2) / 3 + i;
+        ctx.beginPath();
+        ctx.arc(cx, cy, T * (0.18 + k * 0.1), a, a + Math.PI * 0.9);
+        ctx.stroke();
+      }
+    });
+  }
+
+  /** Arbustos encima de los jugadores: te puedes esconder (tú te ves a medias). */
+  private drawBushes(v: View, s: GameState, list: { p: Player; x: number; y: number }[]): void {
+    const floor = s.floor ?? [];
+    const { ctx } = this;
+    const { T, bx, by } = this.layout;
+    const me = list.find((d) => d.p.id === v.meId && d.p.alive);
+    const mine = me ? Math.round(me.y) * W + Math.round(me.x) : -1;
+    for (let i = 0; i < floor.length; i++) {
+      if (floor[i] !== F_BUSH || s.grid[i] !== 0) continue;
+      const px = bx + (i % W) * T;
+      const py = by + Math.floor(i / W) * T;
+      const sway = Math.sin(v.now / 500 + i) * T * 0.04;
+      ctx.globalAlpha = i === mine ? 0.45 : 0.95;
+      const leaves: [number, number, number, string][] = [
+        [0.25, 0.55, 0.32, '#1f6a2a'], [0.75, 0.55, 0.32, '#1f6a2a'], [0.5, 0.35, 0.34, '#2a8a36'],
+        [0.3, 0.3, 0.22, '#3aa848'], [0.7, 0.3, 0.22, '#3aa848'], [0.5, 0.65, 0.3, '#2a8a36'],
+      ];
+      for (const [lx, ly, r, c] of leaves) {
+        ctx.fillStyle = c;
+        ctx.beginPath();
+        ctx.arc(px + lx * T + sway, py + ly * T, r * T, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#6ad070';
+      ctx.fillRect(px + T * 0.42 + sway, py + T * 0.2, T * 0.08, T * 0.08);
+      ctx.fillRect(px + T * 0.66 + sway, py + T * 0.42, T * 0.07, T * 0.07);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /** Avisos, marcas y capas de los eventos sorpresa. */
   private drawMapEvent(v: View, s: GameState): void {
     const ev = s.ev;
     if (!ev) return;
     const { ctx } = this;
     const { T, bx, by } = this.layout;
-    const since = s.tick - ev.at;
-    if (ev.kind === 'meteor' && s.tick <= ev.boom) {
-      const left = ev.boom - s.tick; // ticks que faltan
+    const warn = s.tick <= ev.boom && ev.boom > ev.at;
+    const left = ev.boom - s.tick;
+    const fast = left < sec(0.8);
+    const pulse = 0.5 + 0.5 * Math.sin(v.now / (fast ? 50 : 110));
+    if (warn && ev.kind === 'meteor') {
       for (const t of ev.tiles) {
-        const cx = bx + (t % W + 0.5) * T;
+        const cx = bx + ((t % W) + 0.5) * T;
         const cy = by + (Math.floor(t / W) + 0.5) * T;
-        const pulse = 0.5 + 0.5 * Math.sin(v.now / (left < sec(0.8) ? 50 : 110));
         ctx.fillStyle = `rgba(255,40,40,${0.18 + 0.25 * pulse})`;
         ctx.fillRect(cx - T / 2, cy - T / 2, T, T);
         ctx.strokeStyle = '#ff3b3b';
@@ -475,7 +656,6 @@ export class Renderer {
         ctx.moveTo(cx, cy - T * 0.45);
         ctx.lineTo(cx, cy + T * 0.45);
         ctx.stroke();
-        // el meteorito cae en los últimos 0.7 s
         const fall = sec(0.7);
         if (left < fall) {
           const k = 1 - left / fall;
@@ -496,19 +676,173 @@ export class Renderer {
           ctx.arc(mx, my, T * 0.34, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
-          ctx.fillStyle = '#8a6a50';
-          ctx.fillRect(mx - T * 0.15, my - T * 0.15, T * 0.12, T * 0.12);
         }
       }
     }
+    if (warn && ev.kind === 'grow') {
+      ctx.setLineDash([T * 0.15, T * 0.1]);
+      for (const t of ev.tiles) {
+        const px = bx + (t % W) * T;
+        const py = by + Math.floor(t / W) * T;
+        ctx.fillStyle = `rgba(224,160,96,${0.15 + 0.3 * pulse})`;
+        ctx.fillRect(px + 2, py + 2, T - 4, T - 4);
+        ctx.strokeStyle = '#ffcf8a';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(px + 3, py + 3, T - 6, T - 6);
+      }
+      ctx.setLineDash([]);
+    }
+    if (warn && ev.kind === 'storm') {
+      for (const t of ev.tiles) {
+        const px = bx + (t % W) * T;
+        const py = by + Math.floor(t / W) * T;
+        ctx.fillStyle = `rgba(140,215,255,${0.15 + 0.35 * pulse})`;
+        ctx.fillRect(px, py, T, T);
+      }
+      // nubes que anuncian dónde cae el rayo
+      if (fast) {
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = Math.max(2, T * 0.08);
+        for (const t of ev.tiles) {
+          if (Math.random() > 0.15) continue;
+          const px = bx + ((t % W) + 0.5) * T;
+          const py = by + Math.floor(t / W) * T;
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.lineTo(px - T * 0.2, py + T * 0.5);
+          ctx.lineTo(px + T * 0.1, py + T * 0.5);
+          ctx.lineTo(px - T * 0.1, py + T);
+          ctx.stroke();
+        }
+      }
+    }
+    if (warn && ev.kind === 'swap') {
+      for (const p of s.players) {
+        if (!p.alive) continue;
+        const cx = bx + (p.x + 0.5) * T;
+        const cy = by + (p.y + 0.5) * T;
+        ctx.strokeStyle = `rgba(208,138,255,${0.5 + 0.5 * pulse})`;
+        ctx.lineWidth = Math.max(2, T * 0.08);
+        ctx.beginPath();
+        ctx.arc(cx, cy, T * (0.55 + 0.1 * pulse), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+  }
+
+  /** Niebla, viento, tintes, letrero del evento y el contador del efecto. */
+  private drawOverlays(v: View, s: GameState, list: { p: Player; x: number; y: number }[]): void {
+    const { ctx } = this;
+    const { T, bx, by } = this.layout;
+    const ev = s.ev;
+    const BW = W * T;
+    const BH = H * T;
+    if (ev && evOn(s, 'fog')) {
+      const me = list.find((d) => d.p.id === v.meId && d.p.alive);
+      const fade = Math.min(1, (s.tick - ev.at) / sec(0.8), (ev.until - s.tick) / sec(0.8));
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(bx, by, BW, BH);
+      ctx.clip();
+      if (me) {
+        const cx = bx + (me.x + 0.5) * T;
+        const cy = by + (me.y + 0.5) * T;
+        const g = ctx.createRadialGradient(cx, cy, T * 1.4, cx, cy, T * 3.2);
+        g.addColorStop(0, 'rgba(10,12,24,0)');
+        g.addColorStop(1, `rgba(10,12,24,${0.94 * fade})`);
+        ctx.fillStyle = g;
+      } else ctx.fillStyle = `rgba(10,12,24,${0.7 * fade})`;
+      ctx.fillRect(bx, by, BW, BH);
+      // las llamas se ven a través de la niebla
+      for (const f of s.flames) {
+        ctx.fillStyle = 'rgba(255,140,40,0.35)';
+        ctx.fillRect(bx + f.x * T, by + f.y * T, T, T);
+      }
+      ctx.restore();
+    }
+    if (evOn(s, 'slowmo')) {
+      ctx.fillStyle = 'rgba(120,200,255,0.12)';
+      ctx.fillRect(bx, by, BW, BH);
+    }
+    if (evOn(s, 'invert')) {
+      ctx.strokeStyle = `rgba(255,122,216,${0.5 + 0.4 * Math.sin(v.now / 120)})`;
+      ctx.lineWidth = 5;
+      ctx.strokeRect(bx + 2, by + 2, BW - 4, BH - 4);
+    }
+    if (ev && ev.kind === 'wind' && evOn(s, 'wind')) {
+      if (this.wind.length < 40) this.wind.push({ x: Math.random() * W, y: Math.random() * H, l: 0.5 + Math.random() });
+      const dx = DX[ev.dir];
+      const dy = DY[ev.dir];
+      ctx.strokeStyle = 'rgba(230,250,255,0.55)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (const w of this.wind) {
+        w.x += dx * 0.25;
+        w.y += dy * 0.25;
+        if (w.x < -1 || w.x > W + 1 || w.y < -1 || w.y > H + 1) {
+          w.x = dx > 0 ? -0.5 : dx < 0 ? W + 0.5 : Math.random() * W;
+          w.y = dy > 0 ? -0.5 : dy < 0 ? H + 0.5 : Math.random() * H;
+        }
+        ctx.moveTo(bx + w.x * T, by + w.y * T);
+        ctx.lineTo(bx + (w.x - dx * w.l) * T, by + (w.y - dy * w.l) * T);
+      }
+      ctx.stroke();
+    } else this.wind.length = 0;
+    if (this.flash > 0.01) {
+      ctx.fillStyle = `rgba(255,255,255,${this.flash * 0.7})`;
+      ctx.fillRect(bx, by, BW, BH);
+      this.flash *= 0.85;
+    }
+    if (!ev) return;
+    const info = EVENT_INFO[ev.kind];
+    if (!info) return;
+    // letrero grande al empezar
+    const since = s.tick - ev.at;
     if (since < sec(2)) {
-      const text = ev.kind === 'meteor' ? '☄️ ¡LLUVIA DE METEORITOS!' : ev.kind === 'rain' ? '🎁 ¡LLUVIA DE PODERES!' : '🌍 ¡TERREMOTO!';
-      const color = ev.kind === 'meteor' ? '#ff6a6a' : ev.kind === 'rain' ? '#ffe14d' : '#ffb36a';
       const pop = Math.min(1, since / sec(0.2));
       ctx.globalAlpha = since > sec(1.6) ? Math.max(0, (sec(2) - since) / sec(0.4)) : 1;
-      this.banner(text, bx + (W * T) / 2, by + H * T * 0.18, T * 0.62 * (0.6 + 0.4 * pop), color);
+      this.banner(info.name, bx + BW / 2, by + BH * 0.18, Math.min(T * 0.62, (BW * 0.95) / Math.max(10, info.name.length) * 1.6) * (0.6 + 0.4 * pop), info.color);
       ctx.globalAlpha = 1;
     }
+    // cuenta regresiva del aviso, o lo que le queda al efecto
+    if (s.tick <= ev.boom && ev.boom > ev.at) {
+      const n = Math.ceil((ev.boom - s.tick) / TICK_RATE);
+      if (since >= sec(0.6)) this.banner(String(n), bx + BW / 2, by + BH * 0.3, T * 1.1, info.color);
+    } else if (ev.until > ev.at && s.tick < ev.until) {
+      const left = (ev.until - s.tick) / (ev.until - ev.boom);
+      const secs = Math.ceil((ev.until - s.tick) / TICK_RATE);
+      const label = info.name.replace(/[¡!]/g, '').trim();
+      this.pill(`${label} · ${secs}`, bx + BW / 2, by + T * 0.55, T * 0.36, info.color, left);
+    }
+  }
+
+  /** Etiqueta redondeada con barra de progreso opcional. */
+  private pill(text: string, x: number, y: number, size: number, color: string, progress = -1): void {
+    const { ctx } = this;
+    ctx.font = `800 ${Math.round(size)}px system-ui, sans-serif`;
+    const w = Math.min(ctx.measureText(text).width + size * 1.4, W * this.layout.T * 0.96);
+    const h = size * 1.7;
+    ctx.fillStyle = 'rgba(14,10,28,0.78)';
+    ctx.beginPath();
+    ctx.roundRect(x - w / 2, y - h / 2, w, h, h / 2);
+    ctx.fill();
+    if (progress >= 0) {
+      ctx.fillStyle = color;
+      ctx.globalAlpha *= 0.35;
+      ctx.beginPath();
+      ctx.roundRect(x - w / 2, y - h / 2, Math.max(h, w * progress), h, h / 2);
+      ctx.fill();
+      ctx.globalAlpha /= 0.35;
+    }
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(x - w / 2, y - h / 2, w, h, h / 2);
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x, y + 1, w - size);
   }
 
   private banner(text: string, x: number, y: number, size: number, color = '#ffd23f'): void {
@@ -542,7 +876,7 @@ export class Renderer {
     const bob = p.moving && p.stun === 0 ? Math.abs(Math.sin(v.now / 85)) * T * 0.08 : 0;
     const lift = p.fly > 0 ? T * 0.35 : 0;
     // Jerry escondido: casi invisible para los demás, translúcido para sí mismo.
-    const vis = p.hide > 0 ? (p.id === v.meId ? 0.45 : 0.07 + Math.abs(Math.sin(v.now / 300)) * 0.06) : 1;
+    const vis = (p.hide > 0 ? (p.id === v.meId ? 0.45 : 0.07 + Math.abs(Math.sin(v.now / 300)) * 0.06) : 1) * this.pAlpha;
     ctx.globalAlpha = vis;
     ctx.fillStyle = 'rgba(0,0,0,0.3)';
     ctx.beginPath();
@@ -565,6 +899,7 @@ export class Renderer {
       ctx.globalAlpha = vis;
     }
     if (p.invuln > 0 && Math.floor(v.now / 70) % 2) ctx.globalAlpha = vis * 0.45;
+    else ctx.globalAlpha = vis;
     if (p.char === 'ben' && p.invuln > 0) {
       ctx.fillStyle = 'rgba(57,255,20,0.35)';
       ctx.beginPath();
@@ -573,6 +908,7 @@ export class Renderer {
     }
     ctx.drawImage(charSprite(p.char, flip), cx - S / 2, cy - S * 0.62 - bob - lift, S, S);
     ctx.globalAlpha = 1;
+    if (this.pAlpha < 1) ctx.globalAlpha = 1;
     if (p.stun > 0) {
       // estrellitas de mareo
       ctx.fillStyle = '#ffe14d';
@@ -703,7 +1039,7 @@ export class Renderer {
       ctx.fillText(ch, cx, sy);
       cx += ctx.measureText(ch).width + gap;
     };
-    for (let i = 0; i < LIVES; i++) glyph('♥', i < p.lives ? '#ff4d6d' : 'rgba(255,255,255,0.18)');
+    for (let i = 0; i < Math.max(LIVES, p.lives); i++) glyph('♥', i < p.lives ? (i >= LIVES ? '#ff9ab0' : '#ff4d6d') : 'rgba(255,255,255,0.18)');
     cx += 4;
     const wins = v.wins[p.id] ?? 0;
     for (let i = 0; i < WINS_TO_MATCH; i++) glyph('★', i < wins ? '#ffd23f' : 'rgba(255,255,255,0.2)');

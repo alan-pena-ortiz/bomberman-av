@@ -1,15 +1,33 @@
 import { W, H, sec, QUICK_FUSE_TICKS, FUSE_TICKS, FLAME_TICKS, T_EMPTY, T_WALL, T_BLOCK, NONE, UP, DOWN, LEFT, RIGHT, DX, DY, SUDDEN_DEATH_TICK } from './constants.ts';
 import type { Bomb, GameState, Input, Player } from './types.ts';
-import { rand, tileAt, bombAt, SPIRAL, blastTiles, speedOf } from './game.ts';
+import { rand, tileAt, bombAt, SPIRAL, blastTiles, speedOf, moveSpeed } from './game.ts';
+import { effDir, evOn, eventDanger, fuseFor } from './events.ts';
 
+/** Ruido estable (0..1) por bot y casilla: distingue a los bots sin que cambien de idea a cada tick. */
+function taste(b: Brain, t: number, k = 0): number {
+  let h = Math.imul(b.salt ^ (t * 0x9e3779b1) ^ (k * 0x85ebca6b), 0x27d4eb2d);
+  h ^= h >>> 15;
+  h = Math.imul(h, 0x165667b1);
+  return ((h ^ (h >>> 13)) >>> 0) / 4294967296;
+}
+
+/** Cada bot tiene su propia personalidad y sus propios planes, para que no se comporten igual. */
 export interface Brain {
   rng: number;
-  aggression: number;
+  aggression: number; // ganas de poner bombas
+  greed: number; // ganas de ir por poderes
+  goal: number; // casilla a la que va a pasear (-1 = ninguna)
+  goalUntil: number;
+  apartUntil: number; // tick hasta el que intenta separarse de otro jugador
+  lastTick: number;
+  salt: number; // gustos propios: preferencia fija por cada casilla
 }
 
 export function createBrain(seed: number): Brain {
-  const b = { rng: seed | 0, aggression: 0 };
-  b.aggression = 0.45 + rand(b) * 0.4;
+  const b: Brain = { rng: seed | 0, aggression: 0, greed: 1, goal: -1, goalUntil: 0, apartUntil: 0, lastTick: 0, salt: 0 };
+  b.salt = Math.floor(rand(b) * 2 ** 31);
+  b.aggression = 0.4 + rand(b) * 0.45;
+  b.greed = 0.7 + rand(b) * 0.6;
   return b;
 }
 
@@ -52,6 +70,14 @@ export function computeDanger(s: GameState, extra?: Bomb): Danger {
       }
     }
   }
+  // Rayos anunciados (tormenta).
+  const ed = eventDanger(s);
+  if (ed) {
+    for (const t of ed.tiles) {
+      start[t] = Math.min(start[t], ed.at);
+      end[t] = Math.max(end[t], ed.at + FLAME_TICKS);
+    }
+  }
   for (const f of s.flames) {
     const t = f.y * W + f.x;
     start[t] = 0;
@@ -78,7 +104,7 @@ interface Reach {
 function bfs(s: GameState, p: Player, dg: Danger, avoidAllDanger: boolean, origin: number): Reach {
   const dist = new Array(W * H).fill(-1);
   const first = new Array(W * H).fill(-1);
-  const tpt = 1 / speedOf(p);
+  const tpt = 1 / Math.max(moveSpeed(s, p), speedOf(p) * 0.6);
   dist[origin] = 0;
   first[origin] = origin;
   const queue = [origin];
@@ -112,7 +138,7 @@ function nextToBlock(s: GameState, x: number, y: number): boolean {
 }
 
 function canEscape(s: GameState, p: Player, x: number, y: number, fuse = FUSE_TICKS): boolean {
-  const hypo: Bomb = { id: -1, owner: p.id, x, y, fuse, range: p.fire, passers: [], slide: NONE, slideT: 0 };
+  const hypo: Bomb = { id: -1, owner: p.id, x, y, fuse: Math.min(fuse, fuseFor(s)), range: evOn(s, 'giant') ? p.fire + 3 : p.fire, passers: [], slide: NONE, slideT: 0 };
   const dg = computeDanger(s, hypo);
   const origin = y * W + x;
   const r = bfs(s, p, dg, false, origin);
@@ -137,13 +163,33 @@ function dirToward(p: Player, tile: number): number {
 }
 
 export function botInput(s: GameState, p: Player, brain: Brain): Input {
+  const out = think(s, p, brain);
+  // con los controles al revés el bot compensa
+  if (out.dir !== NONE && evOn(s, 'invert')) out.dir = effDir(s, out.dir);
+  return out;
+}
+
+function think(s: GameState, p: Player, brain: Brain): Input {
   const out: Input = { dir: NONE, bomb: false, ability: false };
   if (!p.alive || s.phase !== 'play') return out;
+  if (s.tick < brain.lastTick) { brain.goal = -1; brain.goalUntil = 0; brain.apartUntil = 0; } // ronda nueva
+  brain.lastTick = s.tick;
   const cx = Math.round(p.x);
   const cy = Math.round(p.y);
   const here = cy * W + cx;
   const dg = computeDanger(s);
   const enemies = s.players.filter((o) => o.alive && o.id !== p.id && o.hide === 0);
+  const others = s.players.filter((o) => o.alive && o.id !== p.id);
+  // cuántos jugadores hay pegados a una casilla (para no amontonarse)
+  const crowd = (t: number) => {
+    const x = t % W;
+    const y = (t / W) | 0;
+    let n = 0;
+    for (const o of others) if (Math.abs(o.x - x) + Math.abs(o.y - y) <= 1.2) n++;
+    return n;
+  };
+  const stacked = others.find((o) => Math.abs(o.x - p.x) < 0.6 && Math.abs(o.y - p.y) < 0.6);
+  if (stacked) brain.apartUntil = s.tick + sec(1.2);
   const dist = (o: Player) => Math.hypot(o.x - p.x, o.y - p.y);
   const f = p.facing || DOWN;
   const inLine = (range: number) =>
@@ -159,7 +205,13 @@ export function botInput(s: GameState, p: Player, brain: Brain): Input {
   if (!isSafe(dg, here)) {
     const r = bfs(s, p, dg, false, here);
     let best = -1;
-    for (let t = 0; t < W * H; t++) if (r.dist[t] > 0 && isSafe(dg, t) && (best < 0 || r.dist[t] < r.dist[best])) best = t;
+    let bestCost = Infinity;
+    for (let t = 0; t < W * H; t++) {
+      if (r.dist[t] <= 0 || !isSafe(dg, t)) continue;
+      // el refugio más cercano, pero sin seguir a los demás (cada bot elige el suyo)
+      const cost = r.dist[t] + crowd(t) * 2.5 + taste(brain, t) * 0.9;
+      if (cost < bestCost) { bestCost = cost; best = t; }
+    }
     if (best >= 0) {
       out.dir = dirToward(p, r.first[best]);
       if (p.cd === 0 && p.char === 'courage') out.ability = true; // correr con pánico
@@ -250,6 +302,27 @@ export function botInput(s: GameState, p: Player, brain: Brain): Input {
 
   // 4) Elegir destino.
   const r = bfs(s, p, dg, true, here);
+  // Plan propio para cuando no hay nada mejor: pasear hacia una zona (cerca de algún rival o al azar).
+  const gx = brain.goal % W;
+  const gy = (brain.goal / W) | 0;
+  if (brain.goal < 0 || s.tick >= brain.goalUntil || r.dist[brain.goal] < 0 || Math.abs(gx - cx) + Math.abs(gy - cy) <= 1) {
+    const cands: number[] = [];
+    for (let t = 0; t < W * H; t++) if (r.dist[t] >= 3) cands.push(t);
+    if (cands.length) {
+      const prey = enemies.length && rand(brain) < 0.5 ? enemies[Math.floor(rand(brain) * enemies.length)] : null;
+      if (prey) {
+        // un lugar a 2-3 casillas del rival elegido (no encima de él)
+        const near = cands.filter((t) => {
+          const d = Math.abs((t % W) - prey.x) + Math.abs(((t / W) | 0) - prey.y);
+          return d >= 2 && d <= 4;
+        });
+        brain.goal = (near.length ? near : cands)[Math.floor(rand(brain) * (near.length || cands.length))];
+      } else brain.goal = cands[Math.floor(rand(brain) * cands.length)];
+    } else brain.goal = -1;
+    brain.goalUntil = s.tick + sec(2.5 + rand(brain) * 4);
+  }
+  const goal = brain.goal;
+  const apart = s.tick < brain.apartUntil;
   let best = -1;
   let bestScore = -Infinity;
   for (let t = 0; t < W * H; t++) {
@@ -258,16 +331,15 @@ export function botInput(s: GameState, p: Player, brain: Brain): Input {
     const x = t % W;
     const y = (t / W) | 0;
     let score = -Infinity;
-    if (s.powerups.some((pu) => pu.x === x && pu.y === y)) score = 100 - dd * 4;
+    if (s.powerups.some((pu) => pu.x === x && pu.y === y)) score = (100 - dd * 4) * brain.greed;
     if (myBombs < p.bombs) {
       if (enemyInBlast(s, p, x, y)) score = Math.max(score, 70 - dd * 3);
       else if (nextToBlock(s, x, y)) score = Math.max(score, 45 - dd * 3);
     }
-    if (score === -Infinity && enemies.length) {
-      const near = Math.min(...enemies.map((o) => Math.abs(o.x - x) + Math.abs(o.y - y)));
-      score = -near - dd * 0.2;
-    }
-    score += rand(brain) * 2;
+    if (score === -Infinity) score = goal >= 0 ? -1.5 * (Math.abs(x - (goal % W)) + Math.abs(y - ((goal / W) | 0))) - dd * 0.2 : -dd;
+    score -= crowd(t) * 14;
+    if (apart && stacked) score += 3 * (Math.abs(x - stacked.x) + Math.abs(y - stacked.y));
+    score += taste(brain, t, brain.goal) * 5;
     if (score > bestScore) {
       bestScore = score;
       best = t;
