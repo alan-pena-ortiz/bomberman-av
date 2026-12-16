@@ -1,6 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { Room } from './room.ts';
 import { isCharId, type CharId } from '../shared/characters.ts';
@@ -66,24 +67,64 @@ function cleanName(v: unknown): string {
 }
 
 let nextId = 1;
+const GRACE_MS = 120_000;
+
+/** Sesión de un jugador: sobrevive a cortes de conexión (iOS suspende Safari al cambiar de app). */
+interface Session {
+  id: number;
+  token: string;
+  room: Room | null;
+  ws: WebSocket | null;
+  grace: ReturnType<typeof setTimeout> | null;
+}
+const sessions = new Map<string, Session>();
+
+function newSession(): Session {
+  const s: Session = { id: nextId++, token: crypto.randomUUID(), room: null, ws: null, grace: null };
+  sessions.set(s.token, s);
+  return s;
+}
+
+function endSession(s: Session): void {
+  if (s.grace) clearTimeout(s.grace);
+  s.grace = null;
+  s.room?.remove(s.id);
+  s.room = null;
+  sessions.delete(s.token);
+}
+
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 4096 });
 
 wss.on('connection', (ws: WebSocket & { alive?: boolean }) => {
-  const id = nextId++;
-  let room: Room | null = null;
+  let sess = newSession();
+  sess.ws = ws;
   ws.alive = true;
   const send = (data: string) => {
     if (ws.readyState === WebSocket.OPEN) ws.send(data);
   };
   const reply = (msg: ServerMsg) => send(JSON.stringify(msg));
-  const leave = () => {
-    room?.remove(id);
-    room = null;
+  const leaveRoom = () => {
+    sess.room?.remove(sess.id);
+    sess.room = null;
   };
-  reply({ t: 'welcome', you: id });
+  reply({ t: 'welcome', you: sess.id, token: sess.token });
 
   ws.on('pong', () => (ws.alive = true));
-  ws.on('close', leave);
+  ws.on('close', () => {
+    if (sess.ws !== ws) return; // esta sesión ya la retomó otra conexión
+    sess.ws = null;
+    if (!sess.room) {
+      sessions.delete(sess.token);
+      return;
+    }
+    console.log(`[sala ${sess.room.code}] jugador ${sess.id} desconectado, esperando reconexión`);
+    sess.room.disconnect(sess.id);
+    const s = sess;
+    s.grace = setTimeout(() => {
+      console.log(`[sala ${s.room?.code}] jugador ${s.id} no volvió`);
+      endSession(s);
+    }, GRACE_MS);
+  });
   ws.on('message', (raw) => {
     let msg: ClientMsg;
     try {
@@ -93,42 +134,68 @@ wss.on('connection', (ws: WebSocket & { alive?: boolean }) => {
     }
     if (!msg || typeof msg !== 'object') return;
     switch (msg.t) {
+      case 'resume': {
+        const old = typeof msg.token === 'string' ? sessions.get(msg.token) : undefined;
+        if (!old || old === sess || !old.room) {
+          reply({ t: 'resumeFailed' });
+          return;
+        }
+        // Adoptar la sesión vieja con esta conexión.
+        sessions.delete(sess.token);
+        if (old.grace) clearTimeout(old.grace);
+        old.grace = null;
+        const prevWs = old.ws;
+        old.ws = ws;
+        sess = old;
+        prevWs?.terminate();
+        reply({ t: 'welcome', you: sess.id, token: sess.token });
+        if (!sess.room!.reconnect(sess.id, send)) {
+          sess.room = null;
+          reply({ t: 'resumeFailed' });
+          return;
+        }
+        console.log(`[sala ${sess.room!.code}] jugador ${sess.id} reconectado`);
+        break;
+      }
       case 'create': {
-        leave();
+        leaveRoom();
         const code = newCode();
         const r = new Room(code, () => rooms.delete(code));
         rooms.set(code, r);
-        room = r;
-        r.addHuman(id, cleanName(msg.name), isCharId(msg.char) ? msg.char : 'finn', send);
+        sess.room = r;
+        r.addHuman(sess.id, cleanName(msg.name), isCharId(msg.char) ? msg.char : 'finn', send);
+        console.log(`[sala ${code}] creada`);
         break;
       }
       case 'join': {
         const code = String(msg.code ?? '').toUpperCase().trim();
         const r = rooms.get(code);
         if (!r) return reply({ t: 'error', msg: `No existe la sala ${code}.` });
-        if (room !== r) leave();
-        const err = r.addHuman(id, cleanName(msg.name), isCharId(msg.char) ? (msg.char as CharId) : 'finn', send);
+        if (sess.room === r) return;
+        leaveRoom();
+        const err = r.addHuman(sess.id, cleanName(msg.name), isCharId(msg.char) ? (msg.char as CharId) : 'finn', send);
         if (err) return reply({ t: 'error', msg: err });
-        room = r;
+        sess.room = r;
+        console.log(`[sala ${code}] se unió el jugador ${sess.id}`);
         break;
       }
       case 'char':
-        if (isCharId(msg.char)) room?.setChar(id, msg.char);
+        if (isCharId(msg.char)) sess.room?.setChar(sess.id, msg.char);
         break;
       case 'addBot':
-        room?.addBot(id);
+        sess.room?.addBot(sess.id);
         break;
       case 'removeBot':
-        room?.removeBot(id);
+        sess.room?.removeBot(sess.id);
         break;
       case 'start':
-        room?.start(id);
+        sess.room?.start(sess.id);
         break;
       case 'leave':
-        leave();
+        leaveRoom();
         break;
       case 'i':
-        if (Number.isFinite(msg.s) && msg.d >= 0 && msg.d <= 4) room?.input(id, msg.s, msg.d | 0, !!msg.b, !!msg.a);
+        if (Number.isFinite(msg.s) && msg.d >= 0 && msg.d <= 4) sess.room?.input(sess.id, msg.s, msg.d | 0, !!msg.b, !!msg.a);
         break;
     }
   });

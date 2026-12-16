@@ -312,7 +312,57 @@ class OnlineSession implements Session {
   }
 }
 
+// ---------------------------------------------------------------- reconexión
+// iOS suspende Safari (y corta el WebSocket) al cambiar de app, p. ej. para mandar la invitación.
+// El servidor guarda el lugar 2 min; aquí nos reconectamos solos y retomamos la sesión con el token.
+
+const SAVE_KEY = 'cnb-session';
+const RESUME_WINDOW_MS = 110_000;
+let myToken = '';
+let resumeToken: string | null = null;
+let reconnecting = false;
+
+function saveSession(): void {
+  if (myToken && room) localStorage.setItem(SAVE_KEY, JSON.stringify({ token: myToken, code: room.code, t: Date.now() }));
+}
+const clearSaved = () => localStorage.removeItem(SAVE_KEY);
+const banner = (on: boolean) => $('reconnect').classList.toggle('hidden', !on);
+
+async function reconnect(): Promise<void> {
+  if (reconnecting || net.open || !myToken) return;
+  reconnecting = true;
+  banner(true);
+  const deadline = Date.now() + RESUME_WINDOW_MS;
+  while (Date.now() < deadline) {
+    try {
+      resumeToken = myToken;
+      await net.connect();
+      reconnecting = false;
+      return; // el resto ocurre al recibir 'welcome'
+    } catch {
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+  reconnecting = false;
+  resumeFailed('No se pudo reconectar con el servidor.');
+}
+
+function resumeFailed(msg: string): void {
+  resumeToken = null;
+  banner(false);
+  clearSaved();
+  if (room || session instanceof OnlineSession) {
+    toast(msg);
+    session = null;
+    room = null;
+    hideOverlay();
+    show('home');
+    renderHome();
+  }
+}
+
 function goHome(): void {
+  clearSaved();
   session?.quit();
   session = null;
   room = null;
@@ -357,7 +407,8 @@ function renderLobby(): void {
     const n = document.createElement('span');
     n.textContent = m.name + (m.id === myId ? ' (tú)' : '');
     const tag = document.createElement('small');
-    tag.textContent = (m.host ? '👑 ' : '') + (m.bot ? '🤖 bot · ' : '') + getChar(m.char).name;
+    tag.textContent = (m.host ? '👑 ' : '') + (m.bot ? '🤖 bot · ' : '') + getChar(m.char).name + (m.online ? '' : ' · 📴 reconectando…');
+    if (!m.online) li.classList.add('away');
     const col = document.createElement('div');
     col.append(n, tag);
     li.append(col);
@@ -405,7 +456,19 @@ async function online(action: () => void): Promise<void> {
 net.onMsg = (m: ServerMsg) => {
   switch (m.t) {
     case 'welcome':
+      if (resumeToken && m.token !== resumeToken) {
+        net.send({ t: 'resume', token: resumeToken });
+        break;
+      }
+      resumeToken = null;
+      banner(false);
       myId = m.you;
+      myToken = m.token;
+      if (session instanceof OnlineSession) session.meId = myId;
+      saveSession();
+      break;
+    case 'resumeFailed':
+      resumeFailed('La sala ya no existe.');
       break;
     case 'error':
       toast(m.msg);
@@ -413,6 +476,7 @@ net.onMsg = (m: ServerMsg) => {
     case 'room': {
       const wasPlaying = mode === 'game';
       room = m;
+      saveSession();
       if (m.status === 'lobby') {
         if (wasPlaying) {
           session = null;
@@ -458,15 +522,11 @@ net.onMsg = (m: ServerMsg) => {
 };
 
 net.onClose = () => {
-  if (session instanceof OnlineSession || mode === 'lobby') {
-    toast('Se perdió la conexión con el servidor.');
-    session = null;
-    room = null;
-    hideOverlay();
-    show('home');
-    renderHome();
-  }
+  if (room || session instanceof OnlineSession) void reconnect();
 };
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && (room || session instanceof OnlineSession) && !net.open) void reconnect();
+});
 
 $('btn-local').onclick = () => {
   sfx.unlock();
@@ -585,3 +645,15 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 
 show('home');
 renderHome();
+
+// Si iOS recargó la página mientras estabas en otra app, retomamos la sala.
+try {
+  const saved = JSON.parse(localStorage.getItem(SAVE_KEY) ?? 'null') as { token: string; code: string; t: number } | null;
+  if (saved && Date.now() - saved.t < RESUME_WINDOW_MS) {
+    myToken = saved.token;
+    room = { t: 'room', code: saved.code, status: 'lobby', members: [], matchWinner: null };
+    void reconnect();
+  } else clearSaved();
+} catch {
+  clearSaved();
+}

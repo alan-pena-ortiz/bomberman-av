@@ -8,6 +8,7 @@ export interface RoomMember {
   bot: boolean;
   host: boolean;
   wins: number;
+  online: boolean;
 }
 
 export type ClientMsg =
@@ -18,10 +19,12 @@ export type ClientMsg =
   | { t: 'removeBot' }
   | { t: 'start' }
   | { t: 'leave' }
+  | { t: 'resume'; token: string }
   | { t: 'i'; s: number; d: number; b: 0 | 1; a: 0 | 1 };
 
 export type ServerMsg =
-  | { t: 'welcome'; you: number }
+  | { t: 'welcome'; you: number; token: string }
+  | { t: 'resumeFailed' }
   | { t: 'room'; code: string; status: 'lobby' | 'playing'; members: RoomMember[]; matchWinner: number | null }
   | { t: 'round'; round: number }
   | { t: 'state'; s: WireState }

@@ -18,6 +18,7 @@ export interface Member {
   lastDir: number;
   ack: number;
   brain: Brain | null;
+  online: boolean;
 }
 
 const BOT_NAMES = ['Mojo Jojo', 'Rey Helado', 'Aku', 'Él', 'Vilgax', 'Mandark', 'Jasper', 'Darwin?'];
@@ -58,7 +59,7 @@ export class Room {
       if (!bot) return 'La sala está llena.';
       this.members.splice(this.members.indexOf(bot), 1);
     }
-    this.members.push({ id, name, char: this.freeChar(char), bot: false, wins: 0, send, queue: [], lastDir: NONE, ack: 0, brain: null });
+    this.members.push({ id, name, char: this.freeChar(char), bot: false, wins: 0, send, queue: [], lastDir: NONE, ack: 0, brain: null, online: true });
     if (!this.hostId) this.hostId = id;
     this.broadcastRoom();
     return null;
@@ -79,6 +80,28 @@ export class Room {
     this.broadcastRoom();
   }
 
+  /** Conexión perdida (p. ej. iOS suspendió Safari): se conserva el lugar hasta que expire la gracia. */
+  disconnect(id: number): void {
+    const m = this.members.find((m) => m.id === id);
+    if (!m || m.bot) return;
+    m.send = null;
+    m.online = false;
+    m.queue = [];
+    m.lastDir = NONE;
+    this.broadcastRoom();
+  }
+
+  reconnect(id: number, send: (msg: string) => void): boolean {
+    const m = this.members.find((m) => m.id === id);
+    if (!m || m.bot) return false;
+    m.send = send;
+    m.online = true;
+    m.queue = [];
+    this.broadcastRoom();
+    if (this.status === 'playing' && this.game) send(JSON.stringify({ t: 'round', round: this.round } satisfies ServerMsg));
+    return true;
+  }
+
   setChar(id: number, char: CharId): void {
     if (this.status !== 'lobby') return;
     const m = this.members.find((m) => m.id === id);
@@ -95,7 +118,7 @@ export class Room {
     const char = free[Math.floor(Math.random() * free.length)] ?? 'finn';
     const usedNames = new Set(this.members.map((m) => m.name));
     const name = BOT_NAMES.find((n) => !usedNames.has(n)) ?? 'Bot';
-    this.members.push({ id, name, char, bot: true, wins: 0, send: null, queue: [], lastDir: NONE, ack: 0, brain: createBrain(Math.random() * 1e9) });
+    this.members.push({ id, name, char, bot: true, wins: 0, send: null, queue: [], lastDir: NONE, ack: 0, brain: createBrain(Math.random() * 1e9), online: true });
     this.broadcastRoom();
   }
 
@@ -191,7 +214,7 @@ export class Room {
   }
 
   members_(): RoomMember[] {
-    return this.members.map((m) => ({ id: m.id, name: m.name, char: m.char, bot: m.bot, host: m.id === this.hostId, wins: m.wins }));
+    return this.members.map((m) => ({ id: m.id, name: m.name, char: m.char, bot: m.bot, host: m.id === this.hostId, wins: m.wins, online: m.online }));
   }
 
   broadcastRoom(): void {
