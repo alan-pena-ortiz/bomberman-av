@@ -1,6 +1,6 @@
 import { W, H, FUSE_TICKS, FLAME_TICKS, T_EMPTY, T_WALL, T_BLOCK, NONE, UP, DOWN, LEFT, RIGHT, DX, DY, SUDDEN_DEATH_TICK } from './constants.ts';
 import type { Bomb, GameState, Input, Player } from './types.ts';
-import { rand, tileAt, bombAt, SPIRAL } from './game.ts';
+import { rand, tileAt, bombAt, SPIRAL, blastTiles, speedOf } from './game.ts';
 
 export interface Brain {
   rng: number;
@@ -16,21 +16,6 @@ export function createBrain(seed: number): Brain {
 interface Danger {
   start: number[]; // ticks hasta que hay fuego (Infinity = seguro)
   end: number[]; // ticks hasta que se apaga
-}
-
-function blastTiles(s: GameState, b: { x: number; y: number; range: number }): number[] {
-  const out = [b.y * W + b.x];
-  for (let d = 1; d <= 4; d++) {
-    for (let i = 1; i <= b.range; i++) {
-      const x = b.x + DX[d] * i;
-      const y = b.y + DY[d] * i;
-      const t = tileAt(s, x, y);
-      if (t === T_WALL) break;
-      out.push(y * W + x);
-      if (t === T_BLOCK || bombAt(s, x, y)) break;
-    }
-  }
-  return out;
 }
 
 export function computeDanger(s: GameState, extra?: Bomb): Danger {
@@ -83,7 +68,7 @@ interface Reach {
 function bfs(s: GameState, p: Player, dg: Danger, avoidAllDanger: boolean, origin: number): Reach {
   const dist = new Array(W * H).fill(-1);
   const first = new Array(W * H).fill(-1);
-  const tpt = 1 / p.speed;
+  const tpt = 1 / speedOf(p);
   dist[origin] = 0;
   first[origin] = origin;
   const queue = [origin];
@@ -108,7 +93,7 @@ function bfs(s: GameState, p: Player, dg: Danger, avoidAllDanger: boolean, origi
 
 function enemyInBlast(s: GameState, p: Player, x: number, y: number): boolean {
   const tiles = blastTiles(s, { x, y, range: p.fire });
-  return s.players.some((o) => o.alive && o.id !== p.id && tiles.includes(Math.round(o.y) * W + Math.round(o.x)));
+  return s.players.some((o) => o.alive && o.hide === 0 && o.id !== p.id && tiles.includes(Math.round(o.y) * W + Math.round(o.x)));
 }
 
 function nextToBlock(s: GameState, x: number, y: number): boolean {
@@ -147,7 +132,17 @@ export function botInput(s: GameState, p: Player, brain: Brain): Input {
   const cy = Math.round(p.y);
   const here = cy * W + cx;
   const dg = computeDanger(s);
-  const enemies = s.players.filter((o) => o.alive && o.id !== p.id);
+  const enemies = s.players.filter((o) => o.alive && o.id !== p.id && o.hide === 0);
+  const dist = (o: Player) => Math.hypot(o.x - p.x, o.y - p.y);
+  const f = p.facing || DOWN;
+  const inLine = (range: number) =>
+    enemies.some((o) => {
+      const ox = Math.round(o.x) - cx;
+      const oy = Math.round(o.y) - cy;
+      const along = ox * DX[f] + oy * DY[f];
+      const side = DX[f] !== 0 ? oy : ox;
+      return side === 0 && along > 0 && along <= range;
+    });
 
   // 1) Huir si la casilla actual va a explotar.
   if (!isSafe(dg, here)) {
@@ -156,14 +151,17 @@ export function botInput(s: GameState, p: Player, brain: Brain): Input {
     for (let t = 0; t < W * H; t++) if (r.dist[t] > 0 && isSafe(dg, t) && (best < 0 || r.dist[t] < r.dist[best])) best = t;
     if (best >= 0) {
       out.dir = dirToward(p, r.first[best]);
+      if (p.cd === 0 && p.char === 'courage') out.ability = true; // correr con pánico
       return out;
     }
     if (p.cd === 0) {
-      if (p.char === 'ben' || p.char === 'steven' || p.char === 'blossom') out.ability = true;
-      if (p.char === 'finn') {
-        for (let d = 1; d <= 4; d++) {
-          const tx = cx + DX[d] * 2;
-          const ty = cy + DY[d] * 2;
+      const escape = ['ben', 'steven', 'blossom', 'skips', 'hfghost', 'grim', 'knd5', 'rigby', 'blue'];
+      if (escape.includes(p.char)) out.ability = true;
+      const jump = p.char === 'finn' ? [2] : p.char === 'mordecai' ? [3, 2] : p.char === 'knd4' ? [3, 2, 1] : [];
+      for (let d = 1; d <= 4 && !out.ability; d++) {
+        for (const n of jump) {
+          const tx = cx + DX[d] * n;
+          const ty = cy + DY[d] * n;
           if (tileAt(s, tx, ty) === T_EMPTY && !bombAt(s, tx, ty) && isSafe(dg, ty * W + tx)) {
             out.dir = d;
             out.ability = true;
@@ -185,19 +183,44 @@ export function botInput(s: GameState, p: Player, brain: Brain): Input {
       out.ability = true;
       return out;
     }
-    if ((p.char === 'jake' || p.char === 'gumball') && myBombs < p.bombs) {
-      const f = p.facing || DOWN;
-      const lineHit = enemies.some((o) => {
-        const ox = Math.round(o.x) - cx;
-        const oy = Math.round(o.y) - cy;
-        const along = ox * DX[f] + oy * DY[f];
-        const side = DX[f] !== 0 ? oy : ox;
-        return side === 0 && along > 0 && along <= 4;
-      });
-      if (lineHit) {
-        out.ability = true;
-        return out;
+    let use = false;
+    switch (p.char) {
+      case 'jake':
+      case 'gumball':
+        use = myBombs < p.bombs && inLine(4);
+        break;
+      case 'knd3':
+        use = inLine(4);
+        break;
+      case 'mandy':
+        use = enemies.some((o) => dist(o) <= 3);
+        break;
+      case 'knd2':
+        use = enemies.some((o) => dist(o) <= 5);
+        break;
+      case 'knd1':
+        use = s.bombs.some((b) => b.owner === p.id && enemies.some((o) => Math.hypot(o.x - b.x, o.y - b.y) <= p.fire)) &&
+          !s.bombs.some((b) => b.owner === p.id && blastTiles(s, b).includes(here));
+        break;
+      case 'jerry':
+        use = enemies.some((o) => dist(o) <= 4);
+        break;
+      case 'scooby':
+        use = true;
+        break;
+      case 'buttercup':
+        use = tileAt(s, cx + DX[f], cy + DY[f]) === T_BLOCK;
+        break;
+      case 'shaggy': {
+        let n = 0;
+        for (let oy = -1; oy <= 1; oy++) for (let ox = -1; ox <= 1; ox++) if (tileAt(s, cx + ox, cy + oy) === T_BLOCK) n++;
+        use = n >= 2;
+        break;
       }
+    }
+    if (use) {
+      out.ability = true;
+      return out;
     }
   }
 

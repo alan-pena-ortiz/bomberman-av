@@ -1,6 +1,6 @@
 import {
   W, H, FUSE_TICKS, QUICK_FUSE_TICKS, FLAME_TICKS, SLIDE_TICKS, BASE_SPEED, SPEED_STEP, MAX_SPEED,
-  START_BOMBS, START_FIRE, MAX_BOMBS, MAX_FIRE, SUDDEN_DEATH_TICK, SUDDEN_DEATH_EVERY, END_DELAY_TICKS,
+  START_BOMBS, START_FIRE, MAX_BOMBS, MAX_FIRE, SUDDEN_DEATH_TICK, BOOST_MULT, LIVES, RESPAWN_TICKS, RESPAWN_INVULN, SUDDEN_DEATH_EVERY, END_DELAY_TICKS,
   T_EMPTY, T_WALL, T_BLOCK, NONE, UP, DOWN, LEFT, RIGHT, DX, DY, PU_BOMB, PU_FIRE, PU_SPEED, PU_KICK, SPAWNS,
 } from './constants.ts';
 import type { Bomb, Entrant, GameState, Input, Player } from './types.ts';
@@ -51,7 +51,8 @@ export function createGame(entrants: Entrant[], seed: number): GameState {
     const [x, y] = SPAWNS[slot];
     s.players.push({
       id: e.id, slot, name: e.name, char: e.char, x, y, facing: DOWN, moving: false, alive: true, deadAt: -1,
-      bombs: START_BOMBS, fire: START_FIRE, speed: BASE_SPEED, kick: false, cd: 0, invuln: 0, shield: 0, fly: 0, ack: 0,
+      bombs: START_BOMBS, fire: START_FIRE, speed: BASE_SPEED, kick: false, cd: 0, invuln: 0, shield: 0, fly: 0,
+      stun: 0, hide: 0, boost: 0, lives: LIVES, respawnAt: -1, ack: 0,
     });
   });
   return s;
@@ -68,6 +69,95 @@ export function bombAt(s: GameState, x: number, y: number): Bomb | undefined {
 
 function overlaps(p: Player, x: number, y: number, r = 0.999): boolean {
   return Math.abs(p.x - x) < r && Math.abs(p.y - y) < r;
+}
+
+/** Velocidad efectiva (con el pánico de Coraje). */
+export function speedOf(p: Player): number {
+  return p.boost > 0 ? q(p.speed * BOOST_MULT) : p.speed;
+}
+
+/** Casillas que alcanzaría la explosión de una bomba. */
+export function blastTiles(s: GameState, b: { x: number; y: number; range: number }): number[] {
+  const out = [b.y * W + b.x];
+  for (let d = 1; d <= 4; d++) {
+    for (let i = 1; i <= b.range; i++) {
+      const x = b.x + DX[d] * i;
+      const y = b.y + DY[d] * i;
+      const t = tileAt(s, x, y);
+      if (t === T_WALL) break;
+      out.push(y * W + x);
+      if (t === T_BLOCK || bombAt(s, x, y)) break;
+    }
+  }
+  return out;
+}
+
+/** Casillas libres y fuera del alcance de bombas y llamas (para reaparecer o teletransportarse). */
+export function safeTiles(s: GameState): number[] {
+  const danger = new Set<number>();
+  for (const b of s.bombs) for (const t of blastTiles(s, { x: b.x, y: b.y, range: b.range })) danger.add(t);
+  for (const f of s.flames) danger.add(f.y * W + f.x);
+  const out: number[] = [];
+  for (let i = 0; i < W * H; i++) {
+    if (s.grid[i] !== T_EMPTY || danger.has(i) || s.bombs.some((b) => b.y * W + b.x === i)) continue;
+    // que tenga al menos una salida, para no quedar encerrado
+    const x = i % W;
+    const y = (i / W) | 0;
+    let exits = 0;
+    for (let d = 1; d <= 4; d++) if (tileAt(s, x + DX[d], y + DY[d]) === T_EMPTY) exits++;
+    if (exits > 0) out.push(i);
+  }
+  return out;
+}
+
+/** Elige la casilla segura más alejada de los rivales (con algo de azar). */
+function farTile(s: GameState, p: Player, prefer?: number): number | null {
+  const tiles = safeTiles(s);
+  if (!tiles.length) return null;
+  if (prefer !== undefined && tiles.includes(prefer)) return prefer;
+  const foes = s.players.filter((o) => o.alive && o.id !== p.id);
+  let best = tiles[0];
+  let bestScore = -Infinity;
+  for (const t of tiles) {
+    const x = t % W;
+    const y = (t / W) | 0;
+    const d = foes.length ? Math.min(...foes.map((o) => Math.abs(o.x - x) + Math.abs(o.y - y))) : 0;
+    const score = Math.min(d, 8) + rand(s) * 3;
+    if (score > bestScore) {
+      bestScore = score;
+      best = t;
+    }
+  }
+  return best;
+}
+
+function kill(s: GameState, p: Player): void {
+  p.alive = false;
+  p.deadAt = s.tick;
+  // En muerte súbita ya no se reaparece: la ronda tiene que terminar.
+  p.lives = s.tick >= SUDDEN_DEATH_TICK ? 0 : Math.max(0, p.lives - 1);
+  p.respawnAt = p.lives > 0 ? s.tick + RESPAWN_TICKS : -1;
+  p.fly = p.stun = p.hide = p.boost = p.shield = 0;
+  s.events.push({ e: 'die', id: p.id });
+}
+
+function respawn(s: GameState, p: Player): void {
+  const [sx, sy] = SPAWNS[p.slot];
+  const t = farTile(s, p, sy * W + sx);
+  if (t === null) {
+    if (s.tick >= SUDDEN_DEATH_TICK) {
+      p.lives = 0;
+      p.respawnAt = -1;
+    } else p.respawnAt = s.tick + 5; // reintentar pronto
+    return;
+  }
+  p.x = t % W;
+  p.y = (t / W) | 0;
+  p.alive = true;
+  p.respawnAt = -1;
+  p.invuln = RESPAWN_INVULN;
+  p.moving = false;
+  s.events.push({ e: 'respawn', id: p.id });
 }
 
 export function blockedFor(s: GameState, p: Player, tx: number, ty: number): boolean {
@@ -89,7 +179,7 @@ export function movePlayer(s: GameState, p: Player, dir: number, effects: boolea
   const d = dir === RIGHT || dir === DOWN ? 1 : -1;
   let along = horiz ? p.x : p.y;
   let across = horiz ? p.y : p.x;
-  let speed = p.speed;
+  let speed = speedOf(p);
   const free = (a: number, b: number) => !(horiz ? blockedFor(s, p, a, b) : blockedFor(s, p, b, a));
   const write = () => {
     if (horiz) { p.x = q(along); p.y = q(across); } else { p.y = q(along); p.x = q(across); }
@@ -133,8 +223,8 @@ export function movePlayer(s: GameState, p: Player, dir: number, effects: boolea
   write();
 }
 
-export function placeBomb(s: GameState, p: Player, x: number, y: number, fuse = FUSE_TICKS, slide = NONE): boolean {
-  if (s.bombs.filter((b) => b.owner === p.id).length >= p.bombs) return false;
+export function placeBomb(s: GameState, p: Player, x: number, y: number, fuse = FUSE_TICKS, slide = NONE, ignoreCap = false): boolean {
+  if (!ignoreCap && s.bombs.filter((b) => b.owner === p.id).length >= p.bombs) return false;
   if (tileAt(s, x, y) !== T_EMPTY || bombAt(s, x, y)) return false;
   const passers = s.players.filter((o) => o.alive && overlaps(o, x, y)).map((o) => o.id);
   s.bombs.push({ id: s.nextId++, owner: p.id, x, y, fuse, range: p.fire, passers, slide, slideT: 0 });
@@ -195,6 +285,7 @@ function useAbility(s: GameState, p: Player): boolean {
   const f = p.facing || DOWN;
   const dx = DX[f];
   const dy = DY[f];
+  const foes = s.players.filter((o) => o.alive && o.id !== p.id);
   switch (p.char) {
     case 'ben': p.invuln = 50; return true;
     case 'steven': p.shield = 120; return true;
@@ -233,6 +324,120 @@ function useAbility(s: GameState, p: Player): boolean {
       s.events.push({ e: 'pick', id: p.id, kind: pu.kind });
       return true;
     }
+    case 'courage': p.boost = 60; return true;
+    case 'skips': p.invuln = 70; return true;
+    case 'hfghost': p.fly = 60; return true;
+    case 'jerry': p.hide = 80; return true;
+    case 'blue': {
+      let any = false;
+      for (let d = 1; d <= 4; d++) {
+        const b = bombAt(s, cx + DX[d], cy + DY[d]);
+        if (b) { b.slide = d; b.slideT = 0; any = true; }
+      }
+      return any;
+    }
+    case 'mandy': {
+      for (const o of foes) if (Math.hypot(o.x - p.x, o.y - p.y) <= 3) o.stun = 30;
+      return true;
+    }
+    case 'knd3': {
+      for (let i = 1; i <= 4; i++) {
+        const tx = cx + dx * i;
+        const ty = cy + dy * i;
+        if (tileAt(s, tx, ty) !== T_EMPTY) break;
+        for (const o of foes) if (Math.round(o.x) === tx && Math.round(o.y) === ty) o.stun = 40;
+      }
+      return true;
+    }
+    case 'buttercup': {
+      let broke = false;
+      for (let i = 1; i <= 2; i++) {
+        const tx = cx + dx * i;
+        const ty = cy + dy * i;
+        const t = tileAt(s, tx, ty);
+        if (t === T_WALL) break;
+        if (t === T_BLOCK) {
+          s.grid[ty * W + tx] = T_EMPTY;
+          const kind = rollPowerup(s);
+          if (kind) s.powerups.push({ x: tx, y: ty, kind });
+          s.events.push({ e: 'crush', x: tx, y: ty });
+          broke = true;
+        }
+      }
+      return broke;
+    }
+    case 'shaggy': {
+      let broke = false;
+      for (let oy = -1; oy <= 1; oy++) {
+        for (let ox = -1; ox <= 1; ox++) {
+          if (tileAt(s, cx + ox, cy + oy) !== T_BLOCK) continue;
+          s.grid[(cy + oy) * W + cx + ox] = T_EMPTY;
+          const kind = rollPowerup(s);
+          if (kind) s.powerups.push({ x: cx + ox, y: cy + oy, kind });
+          broke = true;
+        }
+      }
+      if (broke) s.events.push({ e: 'crush', x: cx, y: cy });
+      return broke;
+    }
+    case 'grim': {
+      const t = farTile(s, p);
+      if (t === null) return false;
+      p.x = t % W;
+      p.y = (t / W) | 0;
+      return true;
+    }
+    case 'scooby': {
+      const kinds = [PU_BOMB, PU_FIRE, PU_SPEED, PU_BOMB, PU_FIRE, PU_KICK];
+      const kind = kinds[Math.floor(rand(s) * kinds.length)];
+      applyPowerup(p, kind);
+      s.events.push({ e: 'pick', id: p.id, kind });
+      return true;
+    }
+    case 'knd1': {
+      const mine = s.bombs.filter((b) => b.owner === p.id);
+      for (const b of mine) b.fuse = 1;
+      return mine.length > 0;
+    }
+    case 'knd2': {
+      const target = foes
+        .filter((o) => o.hide === 0 && Math.hypot(o.x - p.x, o.y - p.y) <= 5)
+        .sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y))[0];
+      return !!target && placeBomb(s, p, Math.round(target.x), Math.round(target.y), FUSE_TICKS, NONE, true);
+    }
+    case 'knd4': {
+      let n = 0;
+      while (n < 3 && !blockedFor(s, p, cx + dx * (n + 1), cy + dy * (n + 1))) n++;
+      if (!n) return false;
+      p.x = cx + dx * n;
+      p.y = cy + dy * n;
+      return true;
+    }
+    case 'knd5': {
+      const before = s.bombs.length;
+      s.bombs = s.bombs.filter((b) => b.owner === p.id || Math.abs(b.x - cx) + Math.abs(b.y - cy) > 2);
+      return s.bombs.length < before;
+    }
+    case 'rigby': {
+      const target = foes
+        .filter((o) => o.hide === 0)
+        .sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y))[0];
+      if (!target) return false;
+      const [tx, ty] = [target.x, target.y];
+      target.x = p.x;
+      target.y = p.y;
+      p.x = tx;
+      p.y = ty;
+      return true;
+    }
+    case 'mordecai': {
+      for (const n of [3, 2]) {
+        const tx = cx + dx * n;
+        const ty = cy + dy * n;
+        if (tileAt(s, tx, ty) === T_EMPTY && !bombAt(s, tx, ty)) { p.x = tx; p.y = ty; return true; }
+      }
+      return false;
+    }
   }
   return false;
 }
@@ -258,11 +463,17 @@ export function step(s: GameState, inputs: Record<number, Input | undefined>): v
   }
 
   for (const p of s.players) {
-    if (!p.alive) continue;
-    const inp = inputs[p.id] ?? NO_INPUT;
+    if (!p.alive) {
+      if (p.respawnAt >= 0 && s.tick >= p.respawnAt) respawn(s, p);
+      continue;
+    }
+    const inp = p.stun > 0 ? NO_INPUT : inputs[p.id] ?? NO_INPUT;
     if (p.cd > 0) p.cd--;
     if (p.invuln > 0) p.invuln--;
     if (p.shield > 0) p.shield--;
+    if (p.stun > 0) p.stun--;
+    if (p.hide > 0) p.hide--;
+    if (p.boost > 0) p.boost--;
     if (p.fly > 0) {
       p.fly--;
       if (p.fly === 0 && tileAt(s, Math.round(p.x), Math.round(p.y)) !== T_EMPTY) p.fly = 1;
@@ -315,11 +526,7 @@ export function step(s: GameState, inputs: Record<number, Input | undefined>): v
       s.powerups = s.powerups.filter((pu) => pu.x !== x || pu.y !== y);
       s.flames = s.flames.filter((f) => f.x !== x || f.y !== y);
       for (const p of s.players) {
-        if (p.alive && Math.round(p.x) === x && Math.round(p.y) === y) {
-          p.alive = false;
-          p.deadAt = s.tick;
-          s.events.push({ e: 'die', id: p.id });
-        }
+        if (p.alive && Math.round(p.x) === x && Math.round(p.y) === y) kill(s, p);
       }
       s.events.push({ e: 'crush', x, y });
       break;
@@ -335,14 +542,11 @@ export function step(s: GameState, inputs: Record<number, Input | undefined>): v
       p.shield = 0;
       p.invuln = 20;
       s.events.push({ e: 'shield', id: p.id });
-    } else {
-      p.alive = false;
-      p.deadAt = s.tick;
-      s.events.push({ e: 'die', id: p.id });
-    }
+    } else kill(s, p);
   }
 
-  const alive = s.players.filter((p) => p.alive);
+  // Sigue en juego quien está vivo o todavía tiene vidas para reaparecer.
+  const alive = s.players.filter((p) => p.alive || p.lives > 0);
   if (s.ending > 0) {
     if (--s.ending === 0) {
       s.phase = 'over';

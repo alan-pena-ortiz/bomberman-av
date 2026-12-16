@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createGame, step, tileAt, NO_INPUT } from '../src/shared/game.ts';
 import { createBrain, botInput } from '../src/shared/bot.ts';
-import { W, H, T_WALL, T_EMPTY, T_BLOCK, FUSE_TICKS, RIGHT, LEFT, DOWN, PU_FIRE, SUDDEN_DEATH_TICK } from '../src/shared/constants.ts';
-import { CHAR_IDS } from '../src/shared/characters.ts';
+import { W, H, T_WALL, T_EMPTY, T_BLOCK, FUSE_TICKS, RIGHT, LEFT, DOWN, PU_FIRE, SUDDEN_DEATH_TICK, LIVES, RESPAWN_TICKS } from '../src/shared/constants.ts';
+import { CHAR_IDS, type CharId } from '../src/shared/characters.ts';
 import type { GameState, Input } from '../src/shared/types.ts';
 import { encodeState, decodeState } from '../src/shared/protocol.ts';
 
@@ -123,12 +123,13 @@ test('serialización ida y vuelta', () => {
 });
 
 test('4 bots juegan partidas completas sin colgarse', () => {
-  for (let seed = 1; seed <= 12; seed++) {
-    const chars = [...CHAR_IDS].sort(() => 0.5 - ((seed * 7919) % 13) / 13);
+  // Recorre los 25 personajes en grupos de 4.
+  for (let seed = 1; seed <= 14; seed++) {
+    const chars = [0, 1, 2, 3].map((i) => CHAR_IDS[(seed * 4 + i) % CHAR_IDS.length]);
     const s = createGame([0, 1, 2, 3].map((i) => ({ id: i + 1, name: 'b' + i, char: chars[i] })), seed);
     const brains = s.players.map((p) => createBrain(seed * 10 + p.id));
     let ticks = 0;
-    while (s.phase === 'play' && ticks < 6000) {
+    while (s.phase === 'play' && ticks < 8000) {
       const inputs: Record<number, Input> = {};
       s.players.forEach((p, i) => (inputs[p.id] = p.alive ? botInput(s, p, brains[i]) : NO_INPUT));
       step(s, inputs);
@@ -149,4 +150,111 @@ test('los bots no se suicidan enseguida', () => {
     survived += s.players.filter((p) => p.alive).length;
   }
   assert.ok(survived >= 12, `sobrevivieron ${survived}/20 tras 30 s`);
+});
+
+test('tres vidas: reaparece con invulnerabilidad y queda fuera a la tercera', () => {
+  const s = two();
+  clearAll(s);
+  const a = s.players[0];
+  assert.equal(a.lives, LIVES);
+  for (let life = LIVES; life >= 1; life--) {
+    a.invuln = 0;
+    s.flames.push({ x: Math.round(a.x), y: Math.round(a.y), t: 5, spawn: 0 });
+    step(s, {});
+    assert.equal(a.alive, false);
+    assert.equal(a.lives, life - 1);
+    run(s, RESPAWN_TICKS + 1);
+    if (life > 1) {
+      assert.equal(a.alive, true, 'reaparece');
+      assert.ok(a.invuln > 0, 'con invulnerabilidad');
+      assert.equal(s.phase, 'play');
+    }
+  }
+  assert.equal(a.alive, false);
+  run(s, 40);
+  assert.equal(s.phase, 'over');
+  assert.equal(s.winner, 2);
+});
+
+test('el ganador es el último con vidas, aunque esté esperando reaparecer', () => {
+  const s = two();
+  const [a, b] = s.players;
+  b.lives = 1;
+  a.invuln = b.invuln = 0;
+  s.flames.push({ x: Math.round(a.x), y: Math.round(a.y), t: 5, spawn: 0 }, { x: Math.round(b.x), y: Math.round(b.y), t: 5, spawn: 0 });
+  step(s, {});
+  run(s, 40);
+  assert.equal(s.phase, 'over');
+  assert.equal(s.winner, a.id);
+});
+
+function duo(char: CharId, other: CharId = 'finn') {
+  const s = createGame([{ id: 1, name: 'A', char }, { id: 2, name: 'B', char: other }], 7);
+  clearAll(s);
+  return s;
+}
+const ab = { dir: 0, bomb: false, ability: true };
+
+test('Mandy paraliza a quien está cerca', () => {
+  const s = duo('mandy');
+  s.players[1].x = 3; s.players[1].y = 1;
+  step(s, { 1: ab });
+  assert.ok(s.players[1].stun > 0);
+  const x = s.players[1].x;
+  step(s, { 2: { dir: LEFT, bomb: false, ability: false } });
+  assert.equal(s.players[1].x, x, 'no se mueve paralizado');
+});
+
+test('Número 1 detona sus bombas a distancia', () => {
+  const s = duo('knd1');
+  step(s, { 1: { dir: 0, bomb: true, ability: false } });
+  run(s, 8, { 1: { dir: RIGHT, bomb: false, ability: false } });
+  run(s, 8, { 1: { dir: RIGHT, bomb: false, ability: false } });
+  assert.equal(s.bombs.length, 1);
+  step(s, { 1: ab });
+  assert.equal(s.bombs.length, 0);
+});
+
+test('Bellota rompe bloques enfrente', () => {
+  const s = duo('buttercup');
+  s.grid[1 * W + 2] = T_BLOCK;
+  s.players[0].facing = RIGHT;
+  step(s, { 1: ab });
+  assert.equal(tileAt(s, 2, 1), T_EMPTY);
+});
+
+test('Rigby intercambia lugar con el rival', () => {
+  const s = duo('rigby');
+  step(s, { 1: ab });
+  assert.deepEqual([s.players[0].x, s.players[0].y], [13, 11]);
+  assert.deepEqual([s.players[1].x, s.players[1].y], [1, 1]);
+});
+
+test('Número 5 desarma bombas enemigas cercanas', () => {
+  const s = duo('knd5');
+  s.players[1].x = 3; s.players[1].y = 1;
+  step(s, { 2: { dir: 0, bomb: true, ability: false } });
+  assert.equal(s.bombs.length, 1);
+  step(s, { 1: ab });
+  assert.equal(s.bombs.length, 0);
+});
+
+test('Coraje corre más rápido con pánico', () => {
+  const s = duo('courage');
+  step(s, { 1: ab });
+  run(s, 4, { 1: { dir: RIGHT, bomb: false, ability: false } });
+  assert.ok(s.players[0].x > 1 + 4 * 0.125, `x=${s.players[0].x}`);
+});
+
+test('todas las habilidades se pueden usar sin romper nada', () => {
+  for (const c of CHAR_IDS) {
+    const s = createGame([{ id: 1, name: 'A', char: c }, { id: 2, name: 'B', char: 'finn' }], 3);
+    s.players[1].x = 3; s.players[1].y = 1;
+    s.powerups.push({ x: 2, y: 1, kind: PU_FIRE });
+    s.players[0].facing = RIGHT;
+    step(s, { 1: { dir: 0, bomb: true, ability: false } });
+    step(s, { 1: ab });
+    run(s, 80);
+    assert.ok(s.players.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)), c);
+  }
 });

@@ -25,6 +25,11 @@ export interface Player {
   invuln: number;
   shield: number;
   fly: number;
+  stun: number; // paralizado: no se mueve ni actúa
+  hide: number; // casi invisible (Jerry)
+  boost: number; // velocidad extra (Coraje)
+  lives: number; // vidas restantes, contando la actual
+  respawnAt: number; // tick en que reaparece (-1 = no reaparece)
   ack: number;
 }
 
@@ -58,6 +63,7 @@ export type GameEvent =
   | { e: 'place'; x: number; y: number }
   | { e: 'pick'; id: number; kind: number }
   | { e: 'die'; id: number }
+  | { e: 'respawn'; id: number }
   | { e: 'ability'; id: number }
   | { e: 'kick'; x: number; y: number }
   | { e: 'shield'; id: number }

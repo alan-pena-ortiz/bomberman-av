@@ -16,6 +16,11 @@ export const START_BOMBS = 1;
 export const START_FIRE = 2;
 export const MAX_BOMBS = 8;
 export const MAX_FIRE = 8;
+export const BOOST_MULT = 1.7;
+
+export const LIVES = 3;
+export const RESPAWN_TICKS = 40; // 2 s fuera antes de reaparecer
+export const RESPAWN_INVULN = 50; // 2.5 s invulnerable al reaparecer
 
 export const SUDDEN_DEATH_TICK = 100 * TICK_RATE;
 export const SUDDEN_DEATH_EVERY = 5;

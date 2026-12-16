@@ -66,5 +66,6 @@ export class Sfx {
   shield(): void { this.tone(1200, 0.3, 'sine', 0.2, 400); }
   crush(): void { this.burst(0.15, 0.25, 600); }
   win(): void { [523, 659, 784, 1047].forEach((f, i) => this.tone(f, 0.18, 'square', 0.12, undefined, i * 0.12)); }
+  respawn(): void { [392, 523, 659].forEach((f, i) => this.tone(f, 0.12, 'triangle', 0.14, undefined, i * 0.07)); }
   click(): void { this.tone(880, 0.04, 'square', 0.06); }
 }

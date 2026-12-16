@@ -108,7 +108,7 @@ function charGrid(container: HTMLElement, selected: CharId, taken: Set<CharId>, 
     b.className = 'char' + (c.id === selected ? ' sel' : '');
     b.disabled = taken.has(c.id) && c.id !== selected;
     b.style.setProperty('--c', c.color);
-    b.append(portrait(c.id, 56));
+    b.append(portrait(c.id, 48));
     const n = document.createElement('span');
     n.textContent = c.name;
     b.append(n);
@@ -147,6 +147,7 @@ function playEvents(events: GameEvent[]): void {
       case 'kick': sfx.kick(); break;
       case 'shield': sfx.shield(); break;
       case 'crush': sfx.crush(); break;
+      case 'respawn': sfx.respawn(); break;
     }
   }
 }
@@ -281,7 +282,7 @@ class OnlineSession implements Session {
     if (me && me.alive && s.phase === 'play') {
       this.pending = this.pending.filter((i) => i.seq > me.ack);
       const p = { ...me };
-      for (const i of this.pending) if (i.dir) movePlayer(s, p, i.dir, false);
+      if (p.stun === 0) for (const i of this.pending) if (i.dir) movePlayer(s, p, i.dir, false);
       this.pred = p;
     } else this.pred = null;
   }
@@ -293,7 +294,7 @@ class OnlineSession implements Session {
     net.send({ t: 'i', s: this.seq, d: input.dir, b: input.bomb ? 1 : 0, a: input.ability ? 1 : 0 });
     this.pending.push({ seq: this.seq, dir: input.dir });
     if (this.pending.length > 40) this.pending.shift();
-    if (this.pred && input.dir) movePlayer(s, this.pred, input.dir, false);
+    if (this.pred && input.dir && this.pred.stun === 0) movePlayer(s, this.pred, input.dir, false);
   }
 
   mePos(): { x: number; y: number } | null {

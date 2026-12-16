@@ -1,4 +1,4 @@
-import { W, H, SLOT_COLORS, T_WALL, T_BLOCK, SUDDEN_DEATH_TICK, TICK_RATE, WINS_TO_MATCH } from '../shared/constants.ts';
+import { W, H, SLOT_COLORS, T_WALL, T_BLOCK, SUDDEN_DEATH_TICK, TICK_RATE, WINS_TO_MATCH, LIVES } from '../shared/constants.ts';
 import { getChar } from '../shared/characters.ts';
 import type { GameState, Player } from '../shared/types.ts';
 import { TILES, charSprite, puSprite } from './sprites.ts';
@@ -252,6 +252,13 @@ export class Renderer {
       .sort((a, b) => a.y - b.y);
     for (const { p, x, y } of drawList) this.drawPlayer(v, p, x, y);
 
+    // Aviso de vidas al morir
+    const me = s.players.find((p) => p.id === v.meId);
+    if (me && !me.alive && s.phase === 'play' && s.tick - me.deadAt > 8) {
+      const msg = me.lives > 0 ? `💔 Te ${me.lives === 1 ? 'queda 1 vida' : `quedan ${me.lives} vidas`}` : '☠ Eliminado';
+      this.banner(msg, bx + (W * T) / 2, by + H * T * 0.3, T * 0.75, me.lives > 0 ? '#ff8fa3' : '#cccccc');
+    }
+
     // Cartel de ronda
     if (s.tick < 40) {
       ctx.globalAlpha = Math.min(1, (40 - s.tick) / 15);
@@ -293,8 +300,11 @@ export class Renderer {
       ctx.globalAlpha = 1;
       return;
     }
-    const bob = p.moving ? Math.abs(Math.sin(v.now / 85)) * T * 0.08 : 0;
+    const bob = p.moving && p.stun === 0 ? Math.abs(Math.sin(v.now / 85)) * T * 0.08 : 0;
     const lift = p.fly > 0 ? T * 0.35 : 0;
+    // Jerry escondido: casi invisible para los demás, translúcido para sí mismo.
+    const vis = p.hide > 0 ? (p.id === v.meId ? 0.45 : 0.07 + Math.abs(Math.sin(v.now / 300)) * 0.06) : 1;
+    ctx.globalAlpha = vis;
     ctx.fillStyle = 'rgba(0,0,0,0.3)';
     ctx.beginPath();
     ctx.ellipse(cx, cy + T * 0.36, T * 0.32, T * 0.11, 0, 0, Math.PI * 2);
@@ -305,7 +315,17 @@ export class Renderer {
     ctx.ellipse(cx, cy + T * 0.36, T * 0.36, T * 0.13, 0, 0, Math.PI * 2);
     ctx.stroke();
 
-    if (p.invuln > 0 && Math.floor(v.now / 70) % 2) ctx.globalAlpha = 0.45;
+    if (p.boost > 0) {
+      // estela de velocidad
+      const dx = p.facing === 3 ? 1 : p.facing === 4 ? -1 : 0;
+      const dy = p.facing === 1 ? 1 : p.facing === 2 ? -1 : 0;
+      for (let i = 2; i >= 1; i--) {
+        ctx.globalAlpha = vis * 0.18 * (3 - i);
+        ctx.drawImage(charSprite(p.char, flip), cx - S / 2 + dx * T * 0.22 * i, cy - S * 0.62 - bob - lift + dy * T * 0.22 * i, S, S);
+      }
+      ctx.globalAlpha = vis;
+    }
+    if (p.invuln > 0 && Math.floor(v.now / 70) % 2) ctx.globalAlpha = vis * 0.45;
     if (p.char === 'ben' && p.invuln > 0) {
       ctx.fillStyle = 'rgba(57,255,20,0.35)';
       ctx.beginPath();
@@ -314,6 +334,17 @@ export class Renderer {
     }
     ctx.drawImage(charSprite(p.char, flip), cx - S / 2, cy - S * 0.62 - bob - lift, S, S);
     ctx.globalAlpha = 1;
+    if (p.stun > 0) {
+      // estrellitas de mareo
+      ctx.fillStyle = '#ffe14d';
+      ctx.font = `900 ${Math.round(T * 0.34)}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (let i = 0; i < 3; i++) {
+        const a = v.now / 160 + (i * Math.PI * 2) / 3;
+        ctx.fillText('★', cx + Math.cos(a) * T * 0.38, cy - S * 0.7 - lift + Math.sin(a) * T * 0.12);
+      }
+    }
     if (p.shield > 0) {
       ctx.strokeStyle = `rgba(255,140,200,${0.55 + Math.sin(v.now / 120) * 0.25})`;
       ctx.fillStyle = 'rgba(255,170,220,0.18)';
@@ -368,7 +399,7 @@ export class Renderer {
 
   private hudChip(v: View, p: Player, x: number, y: number, w: number, h: number): void {
     const { ctx } = this;
-    ctx.globalAlpha = p.alive ? 1 : 0.4;
+    ctx.globalAlpha = p.alive ? 1 : p.lives > 0 ? 0.7 : 0.4;
     ctx.fillStyle = p.id === v.meId ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.06)';
     ctx.fillRect(x, y, w, h);
     ctx.fillStyle = SLOT_COLORS[p.slot];
@@ -388,12 +419,17 @@ export class Renderer {
     const wins = v.wins[p.id] ?? 0;
     let cx = tx;
     const sy = y + h * 0.72;
-    for (let i = 0; i < WINS_TO_MATCH; i++) {
-      ctx.fillStyle = i < wins ? '#ffd23f' : 'rgba(255,255,255,0.22)';
-      ctx.fillText('★', cx, sy);
-      cx += ctx.measureText('★').width;
+    const glyph = (ch: string, color: string) => {
+      ctx.fillStyle = color;
+      ctx.fillText(ch, cx, sy);
+      cx += ctx.measureText(ch).width;
+    };
+    if (p.lives > 0 || p.alive) {
+      for (let i = 0; i < LIVES; i++) glyph('♥', i < p.lives ? '#ff4d6d' : 'rgba(255,255,255,0.2)');
+      cx += 3;
     }
-    let text = p.alive ? ` 💣${p.bombs} 🔥${p.fire}` : ' ✖ fuera';
+    for (let i = 0; i < WINS_TO_MATCH; i++) glyph('★', i < wins ? '#ffd23f' : 'rgba(255,255,255,0.22)');
+    let text = p.alive ? ` 💣${p.bombs} 🔥${p.fire}` : p.lives > 0 ? ' ⏳' : ' ✖ fuera';
     while (text.length > 1 && ctx.measureText(text).width > tw - (cx - tx)) text = text.slice(0, -1);
     ctx.fillStyle = p.alive ? '#ffd23f' : '#ff8080';
     ctx.fillText(text, cx, sy);

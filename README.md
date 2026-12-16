@@ -11,12 +11,19 @@ Es una **PWA**: se abre en Safari del iPhone y se agrega a la pantalla de inicio
    - **Jugar vs bots**: sin internet, de 1 a 3 bots.
    - **Crear sala online**: te da un código de 4 letras. Toca **Invitar** para mandar el link.
    - **Unirse**: escribe el código de tu amigo.
-4. El anfitrión 👑 puede agregar bots e inicia la partida. Gana la partida quien gane **2 rondas**.
+4. El anfitrión 👑 puede agregar bots e inicia la partida.
 
 **Controles:** joystick a la izquierda (aparece donde pongas el pulgar), 💣 bomba y botón de habilidad a la derecha.
 En computadora: flechas/WASD, `Espacio` = bomba, `Shift` = habilidad.
 
-## Personajes
+## Reglas
+
+- Cada jugador tiene **3 vidas por ronda**. Al morir reapareces a los 2 s en un lugar seguro, con 2.5 s de invulnerabilidad, y conservas tus power-ups.
+- Gana la ronda el último que conserve vidas, y gana la partida quien gane **2 rondas**.
+- Al minuto 1:40 empieza la **muerte súbita**: los muros se cierran desde los bordes y ya no se reaparece.
+- Power-ups: 💣 +1 bomba · 🔥 +alcance · ⚡ velocidad · 👢 patear bombas.
+
+## Personajes (25)
 
 | Personaje | Serie | Habilidad |
 |---|---|---|
@@ -26,11 +33,25 @@ En computadora: flechas/WASD, `Espacio` = bomba, `Shift` = habilidad.
 | Ben | Ben 10 | Omnitrix: invulnerable 2.5 s |
 | Steven | Steven Universe | Burbuja que aguanta una explosión |
 | Bombón | Las Chicas Superpoderosas | Vuela sobre bloques y bombas |
+| Bellota | Las Chicas Superpoderosas | Rompe de un golpe hasta 2 bloques enfrente |
 | Dexter | El laboratorio de Dexter | Bomba que explota en menos de 1 s |
 | Chowder | Chowder | Se come el power-up más cercano |
-
-Power-ups: 💣 +1 bomba · 🔥 +alcance · ⚡ velocidad · 👢 patear bombas.
-Al minuto 1:40 empieza la **muerte súbita**: los muros se cierran desde los bordes.
+| Coraje | Coraje, el perro cobarde | Pánico: corre mucho más rápido 3 s |
+| Blue | La mansión Foster | Patea lejos las bombas que lo rodean |
+| Mandy | Billy y Mandy | Paraliza 1.5 s a quien esté cerca |
+| Puro Hueso | Billy y Mandy | Se teletransporta a un lugar seguro |
+| Jerry | Tom y Jerry | Casi invisible 4 s (los bots no lo ven) |
+| Scooby-Doo | Scooby-Doo | Scooby galleta: power-up al azar |
+| Shaggy | Scooby-Doo | Rompe todos los bloques a su alrededor |
+| Número 1 | KND | Detona al instante todas sus bombas |
+| Número 2 | KND | Suelta una bomba extra sobre el rival más cercano |
+| Número 3 | KND | Rayo que paraliza en línea recta |
+| Número 4 | KND | Embestida: se lanza 3 casillas |
+| Número 5 | KND | Desarma bombas enemigas cercanas |
+| Rigby | Un show más | Intercambia lugar con el rival más cercano |
+| Mordecai | Un show más | Planea 3 casillas por encima de lo que sea |
+| Skips | Un show más | Inmortal: invulnerable 3.5 s |
+| Fantasmín | Un show más | Atraviesa bloques y bombas 3 s |
 
 ## Desarrollo
 
