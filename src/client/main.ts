@@ -908,6 +908,8 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 
 show('home');
 renderHome();
+// Despertar el servidor desde ya (si estaba dormido), para que crear/unirse a una sala sea rápido.
+void net.wake().catch(() => {});
 
 // Si iOS recargó la página mientras estabas en otra app, retomamos la sala.
 try {

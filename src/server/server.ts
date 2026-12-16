@@ -24,7 +24,7 @@ const TYPES: Record<string, string> = {
 const server = http.createServer((req, res) => {
   const url = new URL(req.url ?? '/', 'http://x');
   if (url.pathname === '/healthz') {
-    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store', 'x-cnb': '1' });
     res.end('ok');
     return;
   }
@@ -45,6 +45,7 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, {
       'content-type': TYPES[ext] ?? 'application/octet-stream',
       'cache-control': noCache ? 'no-cache' : 'public, max-age=3600',
+      'x-cnb': '1', // marca de que responde el juego (y no la pantalla de "despertando" de Render)
     });
     res.end(data);
   });

@@ -9,8 +9,28 @@ export class Net {
     return this.ws?.readyState === WebSocket.OPEN;
   }
 
-  connect(): Promise<void> {
-    if (this.open) return Promise.resolve();
+  /** Espera a que el servidor de verdad conteste (en el plan gratis de Render se duerme y tarda ~1 min en despertar). */
+  async wake(maxMs = 120000): Promise<void> {
+    const until = Date.now() + maxMs;
+    for (;;) {
+      try {
+        const r = await fetch('/healthz?t=' + Date.now(), { cache: 'no-store' });
+        if (r.ok && r.headers.get('x-cnb') === '1') return;
+      } catch {
+        // sin red o despertando: se reintenta
+      }
+      if (Date.now() > until) throw new Error('timeout');
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+
+  async connect(): Promise<void> {
+    if (this.open) return;
+    await this.wake();
+    return this.open ? undefined : this.socket();
+  }
+
+  private socket(): Promise<void> {
     return new Promise((resolve, reject) => {
       const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
       const ws = new WebSocket(url);
