@@ -14,6 +14,7 @@ export interface Layout {
   landscape: boolean;
   hud: { x: number; y: number; w: number; h: number };
   joy: { x: number; y: number };
+  joyR: number;
   bomb: Circle;
   abil: Circle;
 }
@@ -52,50 +53,79 @@ function readInsets() {
   };
 }
 
+/** Botones de la derecha: bomba grande y habilidad arriba a su izquierda, centrados en cy. */
+function buttonCluster(right: number, cy: number, rb: number, maxBottom: number): { bomb: Circle; abil: Circle } {
+  const ra = Math.round(rb * 0.68);
+  const D = rb + ra + 12;
+  const ang = (215 * Math.PI) / 180;
+  const dx = Math.cos(ang) * D;
+  const dy = Math.sin(ang) * D;
+  const bx = right - rb;
+  // el centro visual del grupo (de la parte alta de la habilidad a la baja de la bomba) queda en cy
+  // sin salirse por abajo (barra de inicio del iPhone)
+  const by = Math.min(cy - (dy - ra + rb) / 2, maxBottom - rb - 4);
+  return { bomb: { x: bx, y: by, r: rb }, abil: { x: bx + dx, y: by + dy, r: ra } };
+}
+
 export function computeLayout(w: number, h: number): Layout {
   const ins = readInsets();
   const landscape = w > h;
   if (landscape) {
-    const side = Math.max(130, Math.min(230, w * 0.2));
+    const side = Math.max(150, Math.min(230, w * 0.21));
     const T = Math.max(8, Math.floor(Math.min((h - ins.t - ins.b - 10) / H, (w - ins.l - ins.r - 2 * side) / W)));
     const bw = T * W;
     const bh = T * H;
     const bx = Math.round((w - bw) / 2);
     const by = Math.round(ins.t + (h - ins.t - ins.b - bh) / 2);
+    const leftW = bx - ins.l;
     const rightW = w - ins.r - (bx + bw);
-    const r = Math.max(34, Math.min(62, rightW * 0.3));
-    const bomb = { x: w - ins.r - r - 16, y: h - ins.b - r - 18, r };
-    const ar = r * 0.7;
-    const abil = { x: bomb.x - r * 0.35, y: bomb.y - r - ar - 18, r: ar };
+    const joyR = Math.max(40, Math.min(56, leftW * 0.3));
+    const cy = h - ins.b - Math.max(joyR, 50) - 22;
+    const rb = Math.max(36, Math.min(54, rightW * 0.28));
+    const { bomb, abil } = buttonCluster(w - ins.r - 18, cy, rb, h - ins.b - 8);
+    const hudTop = by;
     return {
       w, h, T, bx, by, landscape,
-      hud: { x: ins.l + 8, y: by, w: bx - ins.l - 16, h: bh },
-      joy: { x: (ins.l + bx) / 2, y: h - ins.b - 72 },
+      hud: { x: ins.l + 8, y: hudTop, w: leftW - 16, h: Math.max(60, cy - joyR - 18 - hudTop) },
+      joy: { x: ins.l + leftW / 2, y: cy },
+      joyR,
       bomb, abil,
     };
   }
-  const hudH = 54;
-  const T = Math.max(8, Math.floor(Math.min((w - ins.l - ins.r - 6) / W, (h - ins.t - ins.b - hudH - 200) / H)));
+  // Vertical: HUD 2x2 arriba (a la izquierda de los botones de sonido/salir), tablero, reloj y controles.
+  const hudH = 2 * 42 + 4 + 8;
+  const T = Math.max(8, Math.floor(Math.min((w - ins.l - ins.r - 6) / W, (h - ins.t - ins.b - hudH - 24 - 210) / H)));
   const bw = T * W;
   const bh = T * H;
   const bx = Math.round((w - bw) / 2);
   const by = ins.t + hudH;
-  const top = by + bh;
+  const top = by + bh + 24;
   const bottom = h - ins.b;
-  const mid = (top + bottom) / 2;
-  const r = Math.max(34, Math.min(58, (bottom - top) * 0.3));
-  const bomb = { x: w - ins.r - r - 22, y: mid + r * 0.35, r };
-  const ar = r * 0.7;
-  const abil = { x: bomb.x - r - ar - 10, y: bomb.y - r * 0.75, r: ar };
+  const cy = Math.round((top + bottom) / 2);
+  const room = bottom - top;
+  const joyR = Math.max(44, Math.min(64, room * 0.24));
+  const rb = Math.max(38, Math.min(56, room * 0.21));
+  const { bomb, abil } = buttonCluster(w - ins.r - 22, cy, rb, h - ins.b - 8);
   return {
     w, h, T, bx, by, landscape,
     hud: { x: ins.l + 6, y: ins.t + 4, w: w - ins.l - ins.r - 112, h: hudH - 8 },
-    joy: { x: w * 0.26, y: mid },
+    joy: { x: ins.l + 26 + joyR, y: cy },
+    joyR,
     bomb, abil,
   };
 }
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+
+function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
 
 export class Renderer {
   canvas: HTMLCanvasElement;
@@ -428,14 +458,18 @@ export class Renderer {
         g.textBaseline = 'middle';
         g.textAlign = 'left';
         if (L.landscape) {
-          const rowH = Math.min(46, (hud.h - 40) / Math.max(n, 1));
           g.font = '800 20px system-ui, sans-serif';
           g.fillStyle = secs > 0 ? '#ffffff' : '#ff5252';
-          g.fillText('⏱ ' + timer, hud.x, hud.y + 14);
-          players.forEach((p, i) => this.hudChip(v, p, hud.x, hud.y + 36 + i * rowH, hud.w, rowH - 6));
+          g.fillText('⏱ ' + timer, hud.x, hud.y + 12);
+          const rowH = Math.min(48, (hud.h - 30) / Math.max(n, 1));
+          players.forEach((p, i) => this.hudChip(v, p, hud.x, hud.y + 30 + i * rowH, hud.w, rowH - 5));
         } else {
-          const cw = hud.w / Math.max(n, 1);
-          players.forEach((p, i) => this.hudChip(v, p, hud.x + i * cw, hud.y, cw - 4, hud.h));
+          // tarjetas en 2 columnas para que quepan nombre y vidas
+          const cols = 2;
+          const rows = Math.ceil(n / cols);
+          const cw = (hud.w - 4) / cols;
+          const ch = (hud.h - 4 * (rows - 1)) / Math.max(rows, 2);
+          players.forEach((p, i) => this.hudChip(v, p, hud.x + (i % cols) * (cw + 4), hud.y + Math.floor(i / cols) * (ch + 4), cw, ch));
         }
       } finally {
         this.ctx = real;
@@ -446,40 +480,56 @@ export class Renderer {
 
   private hudChip(v: View, p: Player, x: number, y: number, w: number, h: number): void {
     const { ctx } = this;
-    ctx.globalAlpha = p.alive ? 1 : p.lives > 0 ? 0.7 : 0.4;
-    ctx.fillStyle = p.id === v.meId ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.06)';
-    ctx.fillRect(x, y, w, h);
+    const me = p.id === v.meId;
+    const out = !p.alive && p.lives <= 0;
+    ctx.globalAlpha = out ? 0.45 : p.alive ? 1 : 0.75;
+    roundRect(ctx, x, y, w, h, 8);
+    ctx.fillStyle = me ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.07)';
+    ctx.fill();
+    ctx.lineWidth = me ? 2 : 1.5;
+    ctx.strokeStyle = me ? SLOT_COLORS[p.slot] : 'rgba(255,255,255,0.08)';
+    ctx.stroke();
     ctx.fillStyle = SLOT_COLORS[p.slot];
-    ctx.fillRect(x, y, 4, h);
-    const ps = Math.min(h - 6, 40);
-    ctx.drawImage(charSprite(p.char), x + 7, y + (h - ps) / 2, ps, ps);
-    const tx = x + 11 + ps;
-    const tw = w - (tx - x) - 4;
-    const fs = Math.max(9, Math.min(14, h * 0.3));
-    ctx.font = `700 ${fs}px system-ui, sans-serif`;
-    ctx.fillStyle = '#ffffff';
+    roundRect(ctx, x, y, 5, h, 3);
+    ctx.fill();
+    const ps = Math.min(h - 8, 36);
+    ctx.drawImage(charSprite(p.char), x + 9, y + (h - ps) / 2, ps, ps);
+    const tx = x + 15 + ps;
+    const tw = x + w - 6 - tx;
+    const fs = Math.max(10, Math.min(14, h * 0.32));
     ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    // línea 1: nombre (recortado con "…")
+    ctx.font = `800 ${fs}px system-ui, sans-serif`;
+    ctx.fillStyle = '#ffffff';
     let name = p.name;
-    while (name.length > 1 && ctx.measureText(name).width > tw) name = name.slice(0, -1);
-    ctx.fillText(name, tx, y + h * 0.3);
-    ctx.font = `600 ${fs * 0.9}px system-ui, sans-serif`;
-    const wins = v.wins[p.id] ?? 0;
-    let cx = tx;
+    if (ctx.measureText(name).width > tw) {
+      while (name.length > 1 && ctx.measureText(name + '…').width > tw) name = name.slice(0, -1);
+      name += '…';
+    }
+    ctx.fillText(name, tx, y + h * 0.32);
+    // línea 2: vidas y rondas ganadas; a la derecha el estado
     const sy = y + h * 0.72;
-    const glyph = (ch: string, color: string) => {
+    const gs = fs * 0.95;
+    ctx.font = `700 ${gs}px system-ui, sans-serif`;
+    let cx = tx;
+    const glyph = (ch: string, color: string, gap = 1) => {
       ctx.fillStyle = color;
       ctx.fillText(ch, cx, sy);
-      cx += ctx.measureText(ch).width;
+      cx += ctx.measureText(ch).width + gap;
     };
-    if (p.lives > 0 || p.alive) {
-      for (let i = 0; i < LIVES; i++) glyph('♥', i < p.lives ? '#ff4d6d' : 'rgba(255,255,255,0.2)');
-      cx += 3;
+    for (let i = 0; i < LIVES; i++) glyph('♥', i < p.lives ? '#ff4d6d' : 'rgba(255,255,255,0.18)');
+    cx += 4;
+    const wins = v.wins[p.id] ?? 0;
+    for (let i = 0; i < WINS_TO_MATCH; i++) glyph('★', i < wins ? '#ffd23f' : 'rgba(255,255,255,0.2)');
+    const status = out ? 'fuera' : !p.alive ? '⏳' : '';
+    if (status) {
+      ctx.textAlign = 'right';
+      ctx.fillStyle = out ? '#ff8080' : '#ffd23f';
+      ctx.font = `800 ${gs * 0.9}px system-ui, sans-serif`;
+      if (x + w - 6 - ctx.measureText(status).width > cx) ctx.fillText(status, x + w - 6, sy);
+      ctx.textAlign = 'left';
     }
-    for (let i = 0; i < WINS_TO_MATCH; i++) glyph('★', i < wins ? '#ffd23f' : 'rgba(255,255,255,0.22)');
-    let text = p.alive ? ` 💣${p.bombs} 🔥${p.fire}` : p.lives > 0 ? ' ⏳' : ' ✖ fuera';
-    while (text.length > 1 && ctx.measureText(text).width > tw - (cx - tx)) text = text.slice(0, -1);
-    ctx.fillStyle = p.alive ? '#ffd23f' : '#ff8080';
-    ctx.fillText(text, cx, sy);
     ctx.globalAlpha = 1;
   }
 
@@ -490,56 +540,180 @@ export class Renderer {
     const L = this.layout;
     const me = v.s.players.find((p) => p.id === v.meId);
 
-    // Joystick
-    const jo = c.joy ? { x: c.joy.ox, y: c.joy.oy } : L.joy;
-    ctx.globalAlpha = c.joy ? 0.5 : 0.22;
-    ctx.fillStyle = '#ffffff';
+    // Joystick: base circular con flechas y una perilla que sigue al dedo.
+    const R = L.joyR;
+    const base = c.joy ? { x: c.joy.ox, y: c.joy.oy } : L.joy;
+    const knob = c.joy ? { x: c.joy.x, y: c.joy.y } : base;
+    const kd = Math.hypot(knob.x - base.x, knob.y - base.y);
+    const lim = R * 0.62;
+    const kx = kd > lim ? base.x + ((knob.x - base.x) / kd) * lim : knob.x;
+    const ky = kd > lim ? base.y + ((knob.y - base.y) / kd) * lim : knob.y;
+    ctx.globalAlpha = c.joy ? 1 : 0.8;
+    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+    ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.arc(jo.x, jo.y, 56, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.globalAlpha = c.joy ? 0.9 : 0.4;
-    ctx.beginPath();
-    ctx.arc(c.joy ? c.joy.x : jo.x, c.joy ? c.joy.y : jo.y, 26, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.globalAlpha = 1;
-
-    // Botón bomba
-    const b = L.bomb;
-    ctx.fillStyle = c.bombDown ? '#ff8a3d' : '#ff5a1f';
-    ctx.strokeStyle = '#14101c';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+    ctx.arc(base.x, base.y, R, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-    ctx.drawImage(puSprite(1), b.x - b.r * 0.55, b.y - b.r * 0.55, b.r * 1.1, b.r * 1.1);
+    ctx.fillStyle = 'rgba(255,255,255,0.45)';
+    for (let i = 0; i < 4; i++) {
+      const ang = (i * Math.PI) / 2;
+      const ax = base.x + Math.cos(ang) * R * 0.8;
+      const ay = base.y + Math.sin(ang) * R * 0.8;
+      const s2 = R * 0.11;
+      ctx.beginPath();
+      ctx.moveTo(ax + Math.cos(ang) * s2, ay + Math.sin(ang) * s2);
+      ctx.lineTo(ax + Math.cos(ang + 2.2) * s2, ay + Math.sin(ang + 2.2) * s2);
+      ctx.lineTo(ax + Math.cos(ang - 2.2) * s2, ay + Math.sin(ang - 2.2) * s2);
+      ctx.closePath();
+      ctx.fill();
+    }
+    const kr = R * 0.46;
+    const kg = ctx.createRadialGradient(kx - kr * 0.3, ky - kr * 0.35, kr * 0.1, kx, ky, kr);
+    kg.addColorStop(0, '#ffffff');
+    kg.addColorStop(1, '#b9b4d6');
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.beginPath();
+    ctx.arc(kx, ky + 3, kr, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = kg;
+    ctx.strokeStyle = '#14101c';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(kx, ky, kr, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.globalAlpha = 1;
 
-    // Botón habilidad
+    // Botón de bomba
+    const b = L.bomb;
+    const pressB = c.bombDown ? 2 : 0;
+    this.roundButton(b.x, b.y + pressB, b.r, c.bombDown ? '#ff8a3d' : '#ff5a1f', '#c23d0a');
+    this.bombIcon(b.x, b.y + pressB, b.r * 0.5);
+    if (me && me.alive) {
+      const left = Math.max(0, me.bombs - v.s.bombs.filter((bb) => bb.owner === me.id).length);
+      this.badge(b.x + b.r * 0.72, b.y - b.r * 0.72, String(left), left > 0 ? '#14101c' : '#7a1f1f');
+    }
+
+    // Botón de habilidad: rayo + nombre; se llena mientras recarga.
     if (me) {
       const a = L.abil;
       const def = getChar(me.char);
       const ready = me.cd === 0 && me.alive;
-      ctx.fillStyle = c.abilDown ? '#7c5cff' : ready ? '#5b3cf0' : '#3a3358';
-      ctx.beginPath();
-      ctx.arc(a.x, a.y, a.r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.globalAlpha = ready ? 1 : 0.45;
-      ctx.drawImage(charSprite(me.char), a.x - a.r * 0.62, a.y - a.r * 0.62, a.r * 1.24, a.r * 1.24);
-      ctx.globalAlpha = 1;
+      const pressA = c.abilDown ? 2 : 0;
+      if (ready) {
+        ctx.strokeStyle = 'rgba(180,150,255,' + (0.35 + 0.35 * Math.abs(Math.sin(v.now / 350))) + ')';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(a.x, a.y, a.r + 5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      this.roundButton(a.x, a.y + pressA, a.r, ready ? (c.abilDown ? '#8d74ff' : '#6a4cff') : '#3a3358', ready ? '#4326c8' : '#26213a');
       if (!ready && me.alive) {
         const frac = me.cd / sec(def.cooldown);
-        ctx.fillStyle = 'rgba(0,0,0,0.5)';
+        ctx.fillStyle = 'rgba(0,0,0,0.45)';
         ctx.beginPath();
         ctx.moveTo(a.x, a.y);
-        ctx.arc(a.x, a.y, a.r, -Math.PI / 2, -Math.PI / 2 + frac * Math.PI * 2);
+        ctx.arc(a.x, a.y, a.r - 2, -Math.PI / 2, -Math.PI / 2 + frac * Math.PI * 2);
         ctx.closePath();
         ctx.fill();
-      }
-      ctx.font = '700 11px system-ui, sans-serif';
+        ctx.font = `900 ${Math.round(a.r * 0.62)}px system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(String(Math.ceil(me.cd / TICK_RATE)), a.x, a.y + 1);
+      } else this.boltIcon(a.x, a.y + pressA, a.r * 0.55, ready ? '#ffe14d' : '#8a84a8');
+      ctx.font = '800 11px system-ui, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(def.ability, a.x, a.y + a.r + 10);
+      ctx.textBaseline = 'bottom';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(20,16,28,0.85)';
+      ctx.strokeText(def.ability, a.x, a.y - a.r - 8);
+      ctx.fillStyle = ready ? '#ffffff' : '#a9a3c6';
+      ctx.fillText(def.ability, a.x, a.y - a.r - 8);
+      ctx.textBaseline = 'middle';
     }
+  }
+
+  private roundButton(x: number, y: number, r: number, fill: string, dark: string): void {
+    const { ctx } = this;
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.beginPath();
+    ctx.arc(x, y + 4, r, 0, Math.PI * 2);
+    ctx.fill();
+    const g = ctx.createLinearGradient(x, y - r, x, y + r);
+    g.addColorStop(0, fill);
+    g.addColorStop(1, dark);
+    ctx.fillStyle = g;
+    ctx.strokeStyle = '#14101c';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(x, y, r - 5, Math.PI * 1.1, Math.PI * 1.6);
+    ctx.stroke();
+  }
+
+  private bombIcon(x: number, y: number, r: number): void {
+    const { ctx } = this;
+    const cy = y + r * 0.15;
+    ctx.strokeStyle = '#3a2a1a';
+    ctx.lineWidth = Math.max(2, r * 0.14);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x + r * 0.5, cy - r * 0.6);
+    ctx.quadraticCurveTo(x + r * 0.75, cy - r * 1.05, x + r * 1.05, cy - r * 0.95);
+    ctx.stroke();
+    ctx.lineCap = 'butt';
+    ctx.fillStyle = '#1d1a2b';
+    ctx.beginPath();
+    ctx.arc(x - r * 0.05, cy, r * 0.82, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#1d1a2b';
+    ctx.fillRect(x + r * 0.28, cy - r * 0.78, r * 0.34, r * 0.3);
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.beginPath();
+    ctx.arc(x - r * 0.35, cy - r * 0.3, r * 0.18, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffd23f';
+    ctx.beginPath();
+    ctx.arc(x + r * 1.08, cy - r * 0.98, r * 0.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  private boltIcon(x: number, y: number, r: number, color: string): void {
+    const { ctx } = this;
+    const pts = [[0.15, -1], [-0.6, 0.12], [-0.05, 0.12], [-0.2, 1], [0.6, -0.2], [0.05, -0.2], [0.3, -1]];
+    ctx.beginPath();
+    pts.forEach(([px, py], i) => (i ? ctx.lineTo(x + px * r, y + py * r) : ctx.moveTo(x + px * r, y + py * r)));
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.strokeStyle = '#14101c';
+    ctx.lineWidth = 2.5;
+    ctx.lineJoin = 'round';
+    ctx.fill();
+    ctx.stroke();
+    ctx.lineJoin = 'miter';
+  }
+
+  private badge(x: number, y: number, text: string, bg: string): void {
+    const { ctx } = this;
+    ctx.fillStyle = bg;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(x, y, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.font = '900 12px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(text, x, y + 0.5);
   }
 }

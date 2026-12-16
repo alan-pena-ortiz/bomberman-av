@@ -40,33 +40,20 @@ export class Controls {
       }
       if (this.joyId === null && e.clientX < L.w * 0.55) {
         this.joyId = e.pointerId;
-        this.view.joy = { ox: e.clientX, oy: e.clientY, x: e.clientX, y: e.clientY };
+        // Si tocas sobre el joystick se queda en su lugar; si tocas en otro lado, aparece ahí.
+        const onBase = Math.hypot(e.clientX - L.joy.x, e.clientY - L.joy.y) < L.joyR * 1.6;
+        const o = onBase ? L.joy : { x: e.clientX, y: e.clientY };
+        this.view.joy = { ox: o.x, oy: o.y, x: e.clientX, y: e.clientY };
         this.joyDir = NONE;
+        this.aim(layout().joyR);
       }
     });
     el.addEventListener('pointermove', (e) => {
       if (e.pointerId !== this.joyId || !this.view.joy) return;
       e.preventDefault();
-      const j = this.view.joy;
-      let dx = e.clientX - j.ox;
-      let dy = e.clientY - j.oy;
-      const len = Math.hypot(dx, dy);
-      const max = 56;
-      if (len > max) {
-        // Joystick flotante: la base sigue al dedo.
-        j.ox = e.clientX - (dx / len) * max;
-        j.oy = e.clientY - (dy / len) * max;
-        dx = e.clientX - j.ox;
-        dy = e.clientY - j.oy;
-      }
-      j.x = e.clientX;
-      j.y = e.clientY;
-      if (Math.hypot(dx, dy) < 12) this.joyDir = NONE;
-      else {
-        const horizNow = this.joyDir === LEFT || this.joyDir === RIGHT;
-        const bias = this.joyDir === NONE ? 1 : horizNow ? 0.75 : 1.33; // histéresis
-        this.joyDir = Math.abs(dx) > Math.abs(dy) * bias ? (dx > 0 ? RIGHT : LEFT) : dy > 0 ? DOWN : UP;
-      }
+      this.view.joy.x = e.clientX;
+      this.view.joy.y = e.clientY;
+      this.aim(layout().joyR);
     });
     const end = (e: PointerEvent) => {
       if (e.pointerId === this.joyId) {
@@ -106,6 +93,29 @@ export class Controls {
     });
     window.addEventListener('blur', () => this.reset());
     this.view.touch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+  }
+
+  /** Dirección según la posición del dedo respecto a la base (con histéresis). */
+  private aim(R: number): void {
+    const j = this.view.joy;
+    if (!j) return;
+    let dx = j.x - j.ox;
+    let dy = j.y - j.oy;
+    const len = Math.hypot(dx, dy);
+    const max = R * 1.1;
+    if (len > max) {
+      // si el dedo se sale mucho, la base lo sigue
+      j.ox = j.x - (dx / len) * max;
+      j.oy = j.y - (dy / len) * max;
+      dx = j.x - j.ox;
+      dy = j.y - j.oy;
+    }
+    if (Math.hypot(dx, dy) < 12) this.joyDir = NONE;
+    else {
+      const horizNow = this.joyDir === LEFT || this.joyDir === RIGHT;
+      const bias = this.joyDir === NONE ? 1 : horizNow ? 0.75 : 1.33; // histéresis
+      this.joyDir = Math.abs(dx) > Math.abs(dy) * bias ? (dx > 0 ? RIGHT : LEFT) : dy > 0 ? DOWN : UP;
+    }
   }
 
   reset(): void {
