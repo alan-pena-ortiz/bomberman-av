@@ -42,6 +42,16 @@ export function computeDanger(s: GameState, extra?: Bomb): Danger {
       end[t] = Math.max(end[t], fuse[i] + FLAME_TICKS);
     }
   });
+  // Meteoritos anunciados: explotan como bombas de alcance 1.
+  if (s.ev && s.ev.kind === 'meteor' && s.tick <= s.ev.boom) {
+    const at = s.ev.boom - s.tick;
+    for (const m of s.ev.tiles) {
+      for (const t of blastTiles(s, { x: m % W, y: Math.floor(m / W), range: 1 })) {
+        start[t] = Math.min(start[t], at);
+        end[t] = Math.max(end[t], at + FLAME_TICKS);
+      }
+    }
+  }
   for (const f of s.flames) {
     const t = f.y * W + f.x;
     start[t] = 0;

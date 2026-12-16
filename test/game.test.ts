@@ -261,3 +261,30 @@ test('todas las habilidades se pueden usar sin romper nada', () => {
     assert.ok(s.players.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)), c);
   }
 });
+
+test('eventos sorpresa: aparecen los tres tipos y hacen lo suyo', () => {
+  const seen = new Set<string>();
+  for (let seed = 1; seed < 40 && seen.size < 3; seed++) {
+    const s = createGame([{ id: 1, name: 'A', char: 'finn' }, { id: 2, name: 'B', char: 'jake' }], seed, seed);
+    assert.equal(s.theme, seed % 6);
+    while (s.tick < SUDDEN_DEATH_TICK - sec(5) && s.ending === 0) {
+      const blocks = s.grid.filter((t) => t === T_BLOCK).length;
+      const pus = s.powerups.length;
+      step(s, {});
+      const ev = s.events.find((e) => e.e === 'event');
+      if (ev && ev.e === 'event') {
+        seen.add(ev.kind);
+        assert.ok(s.ev && s.ev.tiles.length > 0);
+        if (ev.kind === 'rain') assert.ok(s.powerups.length >= pus + s.ev.tiles.length);
+        if (ev.kind === 'quake') assert.ok(s.grid.filter((t) => t === T_BLOCK).length < blocks);
+        if (ev.kind === 'meteor') {
+          const tiles = [...s.ev.tiles];
+          run(s, s.ev.boom - s.tick + 1);
+          // explotaron: hay fuego en cada casilla marcada
+          for (const t of tiles) assert.ok(s.flames.some((f) => f.x + f.y * W === t), 'meteorito sin fuego');
+        }
+      }
+    }
+  }
+  assert.deepEqual([...seen].sort(), ['meteor', 'quake', 'rain']);
+});

@@ -1,4 +1,4 @@
-import { TICK_MS, MAX_PLAYERS, WINS_TO_MATCH, NONE, SNAPSHOT_EVERY } from '../shared/constants.ts';
+import { TICK_MS, MAX_PLAYERS, WINS_TO_MATCH, NONE, SNAPSHOT_EVERY, THEMES } from '../shared/constants.ts';
 import { CHAR_IDS, type CharId } from '../shared/characters.ts';
 import { createGame, movePlayer, step } from '../shared/game.ts';
 import { botInput, createBrain, type Brain } from '../shared/bot.ts';
@@ -40,6 +40,8 @@ export class Room {
   status: 'lobby' | 'playing' = 'lobby';
   game: GameState | null = null;
   round = 0;
+  /** Tema de la primera ronda; cada ronda pasa al siguiente para que el mapa cambie. */
+  private themeBase = Math.floor(Math.random() * THEMES);
   matchWinner: number | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private lastTime = 0;
@@ -173,7 +175,8 @@ export class Room {
     this.round++;
     this.roundDone = false;
     for (const m of this.members) { m.queue = []; m.lastDir = NONE; m.ack = 0; }
-    this.game = createGame(this.members.map((m) => ({ id: m.id, name: m.name, char: m.char })), (Math.random() * 2 ** 31) | 0);
+    const theme = (this.themeBase + this.round - 1) % THEMES;
+    this.game = createGame(this.members.map((m) => ({ id: m.id, name: m.name, char: m.char })), (Math.random() * 2 ** 31) | 0, theme);
     this.broadcast({ t: 'round', round: this.round });
     this.events = [];
     this.acc = 0;

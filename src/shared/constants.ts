@@ -50,6 +50,11 @@ export const PU_FIRE = 2;
 export const PU_SPEED = 3;
 export const PU_KICK = 4;
 
+/** Temas de mapa (cambia cada ronda): pradera, desierto, hielo, volcán, dulce, noche. */
+export const THEMES = 6;
+/** Densidad de bloques por tema. */
+export const THEME_DENSITY = [0.72, 0.64, 0.7, 0.62, 0.78, 0.68];
+
 export const SPAWNS: ReadonlyArray<readonly [number, number]> = [
   [1, 1],
   [13, 11],

@@ -2,8 +2,9 @@ import {
   W, H, sec, FUSE_TICKS, QUICK_FUSE_TICKS, FLAME_TICKS, SLIDE_TICKS, BASE_SPEED, SPEED_STEP, MAX_SPEED,
   START_BOMBS, START_FIRE, MAX_BOMBS, MAX_FIRE, SUDDEN_DEATH_TICK, BOOST_MULT, LIVES, RESPAWN_TICKS, RESPAWN_INVULN, SUDDEN_DEATH_EVERY, END_DELAY_TICKS,
   T_EMPTY, T_WALL, T_BLOCK, NONE, UP, DOWN, LEFT, RIGHT, DX, DY, PU_BOMB, PU_FIRE, PU_SPEED, PU_KICK, SPAWNS,
+  THEMES, THEME_DENSITY,
 } from './constants.ts';
-import type { Bomb, Entrant, GameState, Input, Player } from './types.ts';
+import type { Bomb, Entrant, GameState, Input, MapEventKind, Player } from './types.ts';
 import { getChar } from './characters.ts';
 
 export const NO_INPUT: Input = { dir: NONE, bomb: false, ability: false };
@@ -31,11 +32,19 @@ export const SPIRAL: ReadonlyArray<readonly [number, number]> = (() => {
   return out;
 })();
 
-export function createGame(entrants: Entrant[], seed: number): GameState {
+export function createGame(entrants: Entrant[], seed: number, theme = -1): GameState {
   const s: GameState = {
     tick: 0, grid: new Array(W * H).fill(T_EMPTY), players: [], bombs: [], flames: [], powerups: [],
     rng: seed | 0, nextId: 1, phase: 'play', winner: null, ending: 0, sd: 0, events: [],
+    theme: 0, ev: null, nextEv: 0,
   };
+  s.theme = theme >= 0 ? theme % THEMES : Math.floor(rand(s) * THEMES);
+  s.nextEv = sec(16 + rand(s) * 8);
+  const density = THEME_DENSITY[s.theme];
+  // Cada tema tiene su forma: el volcán deja una plaza al centro y la noche abre una cruz.
+  const open = (x: number, y: number) =>
+    (s.theme === 3 && Math.abs(x - 7) <= 1 && Math.abs(y - 6) <= 1) ||
+    (s.theme === 5 && (x === 7 || y === 6) && rand(s) < 0.7);
   const safe = new Set<number>();
   for (const [sx, sy] of SPAWNS) {
     for (const [dx, dy] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) safe.add((sy + dy) * W + sx + dx);
@@ -44,7 +53,7 @@ export function createGame(entrants: Entrant[], seed: number): GameState {
     for (let x = 0; x < W; x++) {
       const i = y * W + x;
       if (x === 0 || y === 0 || x === W - 1 || y === H - 1 || (x % 2 === 0 && y % 2 === 0)) s.grid[i] = T_WALL;
-      else if (!safe.has(i) && rand(s) < 0.72) s.grid[i] = T_BLOCK;
+      else if (!safe.has(i) && !open(x, y) && rand(s) < density) s.grid[i] = T_BLOCK;
     }
   }
   entrants.slice(0, SPAWNS.length).forEach((e, slot) => {
@@ -242,6 +251,68 @@ function rollPowerup(s: GameState): number {
   if (rand(s) > 0.38) return 0;
   const r = rand(s);
   return r < 0.36 ? PU_BOMB : r < 0.72 ? PU_FIRE : r < 0.9 ? PU_SPEED : PU_KICK;
+}
+
+function freeTiles(s: GameState, kind: 'empty' | 'block'): number[] {
+  const out: number[] = [];
+  for (let y = 1; y < H - 1; y++) {
+    for (let x = 1; x < W - 1; x++) {
+      const t = tileAt(s, x, y);
+      if (kind === 'block' ? t === T_BLOCK : t === T_EMPTY && !bombAt(s, x, y) && !s.powerups.some((p) => p.x === x && p.y === y)) out.push(y * W + x);
+    }
+  }
+  return out;
+}
+
+function pick(s: GameState, list: number[], n: number): number[] {
+  const a = [...list];
+  const out: number[] = [];
+  while (out.length < n && a.length) out.push(a.splice(Math.floor(rand(s) * a.length), 1)[0]);
+  return out;
+}
+
+/**
+ * Eventos sorpresa (deterministas, así todos los ven igual en línea):
+ * lluvia de meteoritos (aviso de 2 s y explotan), lluvia de power-ups y terremoto
+ * (se caen bloques al azar y pueden dejar power-ups).
+ */
+function mapEvents(s: GameState): void {
+  const ev = s.ev;
+  if (ev) {
+    if (ev.kind === 'meteor' && s.tick === ev.boom) {
+      for (const t of ev.tiles) {
+        const x = t % W;
+        const y = Math.floor(t / W);
+        if (tileAt(s, x, y) === T_WALL) continue;
+        const b = bombAt(s, x, y);
+        if (b) b.fuse = 0;
+        else s.bombs.push({ id: s.nextId++, owner: 0, x, y, fuse: 0, range: 1, passers: [], slide: NONE, slideT: 0 });
+      }
+    }
+    if (s.tick > Math.max(ev.boom, ev.at + sec(2.5))) s.ev = null;
+    return;
+  }
+  if (s.ending > 0 || s.tick < s.nextEv || s.tick > SUDDEN_DEATH_TICK - sec(6)) return;
+  s.nextEv = s.tick + sec(22 + rand(s) * 10);
+  const r = rand(s);
+  const kind: MapEventKind = r < 0.45 ? 'meteor' : r < 0.75 ? 'rain' : 'quake';
+  let tiles: number[] = [];
+  if (kind === 'meteor') tiles = pick(s, freeTiles(s, 'empty'), 5);
+  else if (kind === 'rain') {
+    tiles = pick(s, freeTiles(s, 'empty').filter((t) => !s.players.some((p) => p.alive && Math.round(p.x) + Math.round(p.y) * W === t)), 4);
+    const kinds = [PU_BOMB, PU_FIRE, PU_SPEED, PU_KICK];
+    for (const t of tiles) s.powerups.push({ x: t % W, y: Math.floor(t / W), kind: kinds[Math.floor(rand(s) * kinds.length)] });
+  } else {
+    const blocks = freeTiles(s, 'block');
+    tiles = pick(s, blocks, Math.ceil(blocks.length * 0.3));
+    for (const t of tiles) {
+      s.grid[t] = T_EMPTY;
+      if (rand(s) < 0.2) s.powerups.push({ x: t % W, y: Math.floor(t / W), kind: rollPowerup(s) || PU_FIRE });
+    }
+  }
+  if (!tiles.length) return;
+  s.ev = { kind, at: s.tick, boom: kind === 'meteor' ? s.tick + sec(2) : s.tick, tiles };
+  s.events.push({ e: 'event', kind });
 }
 
 function detonate(s: GameState): void {
@@ -515,6 +586,7 @@ export function step(s: GameState, inputs: Record<number, Input | undefined>): v
     }
     b.fuse--;
   }
+  mapEvents(s);
   detonate(s);
 
   if (s.tick >= SUDDEN_DEATH_TICK && (s.tick - SUDDEN_DEATH_TICK) % SUDDEN_DEATH_EVERY === 0) {

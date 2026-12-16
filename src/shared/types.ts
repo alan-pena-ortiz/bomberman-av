@@ -67,7 +67,17 @@ export type GameEvent =
   | { e: 'ability'; id: number }
   | { e: 'kick'; x: number; y: number }
   | { e: 'shield'; id: number }
-  | { e: 'crush'; x: number; y: number };
+  | { e: 'crush'; x: number; y: number }
+  | { e: 'event'; kind: MapEventKind };
+
+/** Eventos sorpresa a media ronda. */
+export type MapEventKind = 'meteor' | 'rain' | 'quake';
+export interface MapEvent {
+  kind: MapEventKind;
+  at: number; // tick en que empezó
+  boom: number; // tick del impacto (meteoritos)
+  tiles: number[]; // casillas afectadas (y*W+x)
+}
 
 export interface GameState {
   tick: number;
@@ -83,6 +93,12 @@ export interface GameState {
   ending: number;
   sd: number;
   events: GameEvent[];
+  /** Tema visual del mapa (0..THEMES-1). */
+  theme: number;
+  /** Evento sorpresa en curso. */
+  ev: MapEvent | null;
+  /** Tick del próximo evento sorpresa. */
+  nextEv: number;
 }
 
 export interface Input {

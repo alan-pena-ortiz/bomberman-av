@@ -1,7 +1,7 @@
 import { W, H, SLOT_COLORS, T_WALL, T_BLOCK, SUDDEN_DEATH_TICK, TICK_RATE, WINS_TO_MATCH, LIVES, sec } from '../shared/constants.ts';
 import { getChar } from '../shared/characters.ts';
 import type { GameState, Player } from '../shared/types.ts';
-import { TILES, charSprite, puSprite } from './sprites.ts';
+import { charSprite, puSprite, themeTiles, THEME_INFO } from './sprites.ts';
 
 export interface Circle { x: number; y: number; r: number }
 
@@ -124,6 +124,14 @@ export class Renderer {
   private boardKey = '';
   private hud = document.createElement('canvas');
   private hudKey = '';
+  // efectos
+  private lastNow = 0;
+  private lastTick = -1;
+  private shakeAmt = 0;
+  private prevGrid: number[] | null = null;
+  private fx: { x: number; y: number; vx: number; vy: number; life: number; max: number; color: string; size: number; g: number }[] = [];
+  private amb: { x: number; y: number; vx: number; vy: number; s: number; ph: number }[] = [];
+  private ambKey = '';
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -170,11 +178,30 @@ export class Renderer {
     const s = v.s;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.imageSmoothingEnabled = false;
-    ctx.fillStyle = '#1b1530';
-    ctx.fillRect(0, 0, L.w, L.h);
+    const theme = s.theme ?? 0;
+    const info = THEME_INFO[theme] ?? THEME_INFO[0];
+    const tiles = themeTiles(theme);
+    const dt = Math.min(0.05, Math.max(0, (v.now - this.lastNow) / 1000));
+    this.lastNow = v.now;
+    this.themeBackdrop(info, v.now, dt);
+    this.gameEffects(v, s, dt);
 
-    // Tablero: se redibuja solo cuando cambia (bloques rotos, muerte súbita).
-    const key = s.grid.join('') + T + this.dpr;
+    // Sacudida de cámara (explosiones, terremoto): solo mueve el tablero.
+    const sh = this.shakeAmt;
+    if (sh > 0.2) ctx.translate((Math.random() - 0.5) * sh, (Math.random() - 0.5) * sh);
+    this.shakeAmt *= Math.pow(0.0015, dt);
+
+    // marco del tablero con el color del tema
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.fillRect(bx - 3, by + 4, W * T + 6, H * T + 3);
+    ctx.strokeStyle = info.accent;
+    ctx.globalAlpha = 0.55 + 0.25 * Math.sin(v.now / 600);
+    ctx.lineWidth = 3;
+    ctx.strokeRect(bx - 2.5, by - 2.5, W * T + 5, H * T + 5);
+    ctx.globalAlpha = 1;
+
+    // Tablero: se redibuja solo cuando cambia (bloques rotos, muerte súbita, tema).
+    const key = s.grid.join('') + T + this.dpr + '|' + theme;
     if (key !== this.boardKey) {
       this.boardKey = key;
       const c = this.board;
@@ -188,11 +215,11 @@ export class Renderer {
           const t = s.grid[y * W + x];
           const px = x * T;
           const py = y * T;
-          if (t === T_WALL) g.drawImage(TILES.wall, px, py, T, T);
+          if (t === T_WALL) g.drawImage(tiles.wall, px, py, T, T);
           else {
-            g.drawImage((x + y) % 2 ? TILES.floorA : TILES.floorB, px, py, T, T);
-            if (t === T_BLOCK) g.drawImage(TILES.block, px, py, T, T);
-            else if (y > 0 && s.grid[(y - 1) * W + x] !== 0) g.drawImage(TILES.shadow, px, py, T, T);
+            g.drawImage((x + y) % 2 ? tiles.floorA : tiles.floorB, px, py, T, T);
+            if (t === T_BLOCK) g.drawImage(tiles.block, px, py, T, T);
+            else if (y > 0 && s.grid[(y - 1) * W + x] !== 0) g.drawImage(tiles.shadow, px, py, T, T);
           }
         }
       }
@@ -203,14 +230,29 @@ export class Renderer {
     for (const pu of s.powerups) {
       const px = bx + pu.x * T;
       const py = by + pu.y * T;
-      const bob = Math.sin(v.now / 200 + pu.x) * T * 0.04;
+      const bob = Math.sin(v.now / 200 + pu.x) * T * 0.07;
+      // halo que late para que se note que se puede agarrar
+      const glow = ctx.createRadialGradient(px + T / 2, py + T / 2, T * 0.1, px + T / 2, py + T / 2, T * 0.75);
+      glow.addColorStop(0, `rgba(255,230,120,${0.45 + 0.2 * Math.sin(v.now / 180 + pu.y)})`);
+      glow.addColorStop(1, 'rgba(255,230,120,0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(px - T * 0.25, py - T * 0.25, T * 1.5, T * 1.5);
       ctx.fillStyle = '#1e2a5a';
       ctx.fillRect(px + T * 0.1, py + T * 0.1 + bob, T * 0.8, T * 0.8);
       ctx.strokeStyle = Math.floor(v.now / 250) % 2 ? '#ffd23f' : '#ffffff';
       ctx.lineWidth = Math.max(1, T * 0.06);
       ctx.strokeRect(px + T * 0.1, py + T * 0.1 + bob, T * 0.8, T * 0.8);
       ctx.drawImage(puSprite(pu.kind), px + T * 0.18, py + T * 0.18 + bob, T * 0.64, T * 0.64);
+      // destello que gira
+      const a = v.now / 300 + pu.x * 2;
+      const sx = px + T / 2 + Math.cos(a) * T * 0.45;
+      const sy = py + T / 2 + bob + Math.sin(a) * T * 0.45;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(sx - 1, sy - T * 0.08, 2, T * 0.16);
+      ctx.fillRect(sx - T * 0.08, sy - 1, T * 0.16, 2);
     }
+
+    this.drawMapEvent(v, s);
 
     // Bombas
     const prevBombs = new Map((v.prev?.bombs ?? []).map((b) => [b.id, b]));
@@ -293,6 +335,14 @@ export class Renderer {
       .sort((a, b) => a.y - b.y);
     for (const { p, x, y } of drawList) this.drawPlayer(v, p, x, y);
 
+    // Partículas (escombros, chispas)
+    for (const f of this.fx) {
+      ctx.globalAlpha = Math.max(0, f.life / f.max);
+      ctx.fillStyle = f.color;
+      ctx.fillRect(bx + f.x * T - f.size / 2, by + f.y * T - f.size / 2, f.size, f.size);
+    }
+    ctx.globalAlpha = 1;
+
     // Aviso de vidas al morir
     const me = s.players.find((p) => p.id === v.meId);
     if (me && !me.alive && s.phase === 'play' && s.tick - me.deadAt > sec(0.4)) {
@@ -304,14 +354,161 @@ export class Renderer {
     if (s.tick < sec(2)) {
       ctx.globalAlpha = Math.min(1, (sec(2) - s.tick) / sec(0.75));
       this.banner(s.tick < sec(1.25) ? `RONDA ${v.round}` : '¡YA!', bx + (W * T) / 2, by + (H * T) / 2, T * 1.3);
+      if (s.tick < sec(1.25)) this.banner(info.name, bx + (W * T) / 2, by + (H * T) / 2 + T * 1.25, T * 0.7, info.accent);
       ctx.globalAlpha = 1;
     }
     if (s.tick >= SUDDEN_DEATH_TICK && s.tick < SUDDEN_DEATH_TICK + sec(2.5) && Math.floor(v.now / 200) % 2) {
       this.banner('¡MUERTE SÚBITA!', bx + (W * T) / 2, by + (H * T) / 2, T * 0.9, '#ff5252');
     }
 
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     this.drawHud(v);
     this.drawControls(v);
+  }
+
+  /** Fondo del tema con degradado y partículas ambientales (hojas, arena, nieve, brasas...). */
+  private themeBackdrop(info: (typeof THEME_INFO)[number], now: number, dt: number): void {
+    const { ctx } = this;
+    const { w, h } = this.layout;
+    const grad = ctx.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, info.bg);
+    grad.addColorStop(1, info.bg2);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+    const key = info.particle + w + 'x' + h;
+    if (key !== this.ambKey) {
+      this.ambKey = key;
+      const n = info.particle === 'star' ? 60 : 36;
+      this.amb = Array.from({ length: n }, () => ({ x: Math.random() * w, y: Math.random() * h, vx: 0, vy: 0, s: 1 + Math.random() * 2, ph: Math.random() * 6.28 }));
+    }
+    for (const p of this.amb) {
+      let vx = 0;
+      let vy = 0;
+      let color = '#ffffff';
+      let size = p.s * 2;
+      let alpha = 0.5;
+      switch (info.particle) {
+        case 'leaf': vx = 14 + Math.sin(now / 900 + p.ph) * 18; vy = 16; color = p.ph > 3 ? '#7cff8a' : '#3fbf5a'; size = p.s * 2.5; break;
+        case 'sand': vx = 70 * p.s; vy = Math.sin(now / 500 + p.ph) * 8; color = '#ffcf6a'; size = p.s * 1.5; alpha = 0.4; break;
+        case 'snow': vx = Math.sin(now / 700 + p.ph) * 14; vy = 22 * p.s; color = '#ffffff'; size = p.s * 2.2; alpha = 0.75; break;
+        case 'ember': vx = Math.sin(now / 400 + p.ph) * 10; vy = -30 * p.s; color = p.ph > 3 ? '#ff6a1f' : '#ffd23f'; size = p.s * 1.8; alpha = 0.8; break;
+        case 'sprinkle': vx = 6; vy = 18 * p.s; color = ['#ff8fc8', '#8ad8ff', '#ffe14d', '#9aec9a'][Math.floor(p.ph) % 4]; size = p.s * 2; alpha = 0.7; break;
+        case 'star': alpha = 0.3 + 0.7 * Math.abs(Math.sin(now / 600 + p.ph)); color = p.ph > 4 ? '#c8c0ff' : '#ffffff'; size = p.s * 1.4; break;
+      }
+      p.x += vx * dt;
+      p.y += vy * dt;
+      if (p.x > w + 10) p.x = -10;
+      if (p.x < -10) p.x = w + 10;
+      if (p.y > h + 10) p.y = -10;
+      if (p.y < -10) p.y = h + 10;
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = color;
+      ctx.fillRect(p.x, p.y, size, size);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /** Sacudidas y escombros según lo que pasó en el juego. */
+  private gameEffects(v: View, s: GameState, dt: number): void {
+    if (s.tick !== this.lastTick) {
+      if (s.tick < this.lastTick) this.prevGrid = null; // ronda nueva
+      this.lastTick = s.tick;
+      let booms = 0;
+      for (const e of s.events) {
+        if (e.e === 'boom') booms++;
+        if (e.e === 'event' && e.kind === 'quake') this.shakeAmt = Math.max(this.shakeAmt, 16);
+        if (e.e === 'event' && e.kind === 'rain' && s.ev) for (const t of s.ev.tiles) this.burst(t % W + 0.5, Math.floor(t / W) + 0.5, ['#ffe14d', '#ffffff', '#ff8fc8'], 14, 2.5);
+        if (e.e === 'boom') this.burst(e.x + 0.5, e.y + 0.5, ['#ffd23f', '#ff6a1f', '#ffffff'], 6, 3);
+      }
+      if (booms) this.shakeAmt = Math.max(this.shakeAmt, Math.min(12, 4 + booms * 2.5));
+      const g = s.grid;
+      const blockCol = ['#d0843f', '#b8752e', '#f2faff', '#ff8a2a', '#ff7aa8', '#5ad8ff'][s.theme ?? 0] ?? '#d0843f';
+      if (this.prevGrid && this.prevGrid.length === g.length) {
+        for (let i = 0; i < g.length; i++) {
+          if (this.prevGrid[i] === T_BLOCK && g[i] !== T_BLOCK && g[i] !== T_WALL) this.burst(i % W + 0.5, Math.floor(i / W) + 0.5, [blockCol, '#3a2a1a', blockCol], 10, 4);
+        }
+      }
+      this.prevGrid = g.slice();
+    }
+    for (const f of this.fx) {
+      f.x += f.vx * dt;
+      f.y += f.vy * dt;
+      f.vy += f.g * dt;
+      f.life -= dt;
+    }
+    this.fx = this.fx.filter((f) => f.life > 0);
+    void v;
+  }
+
+  private burst(x: number, y: number, colors: string[], n: number, speed: number): void {
+    if (this.fx.length > 400) return;
+    const T = this.layout.T;
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = speed * (0.4 + Math.random() * 0.8);
+      const max = 0.4 + Math.random() * 0.5;
+      this.fx.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 1.5, life: max, max, color: colors[i % colors.length], size: Math.max(2, T * (0.08 + Math.random() * 0.1)), g: 9 });
+    }
+  }
+
+  /** Avisos y animaciones de los eventos sorpresa. */
+  private drawMapEvent(v: View, s: GameState): void {
+    const ev = s.ev;
+    if (!ev) return;
+    const { ctx } = this;
+    const { T, bx, by } = this.layout;
+    const since = s.tick - ev.at;
+    if (ev.kind === 'meteor' && s.tick <= ev.boom) {
+      const left = ev.boom - s.tick; // ticks que faltan
+      for (const t of ev.tiles) {
+        const cx = bx + (t % W + 0.5) * T;
+        const cy = by + (Math.floor(t / W) + 0.5) * T;
+        const pulse = 0.5 + 0.5 * Math.sin(v.now / (left < sec(0.8) ? 50 : 110));
+        ctx.fillStyle = `rgba(255,40,40,${0.18 + 0.25 * pulse})`;
+        ctx.fillRect(cx - T / 2, cy - T / 2, T, T);
+        ctx.strokeStyle = '#ff3b3b';
+        ctx.lineWidth = Math.max(2, T * 0.08);
+        ctx.beginPath();
+        ctx.arc(cx, cy, T * (0.25 + 0.15 * pulse), 0, Math.PI * 2);
+        ctx.moveTo(cx - T * 0.45, cy);
+        ctx.lineTo(cx + T * 0.45, cy);
+        ctx.moveTo(cx, cy - T * 0.45);
+        ctx.lineTo(cx, cy + T * 0.45);
+        ctx.stroke();
+        // el meteorito cae en los últimos 0.7 s
+        const fall = sec(0.7);
+        if (left < fall) {
+          const k = 1 - left / fall;
+          const mx = cx + (1 - k) * T * 3;
+          const my = cy - (1 - k) * T * 7;
+          for (let i = 4; i >= 1; i--) {
+            ctx.globalAlpha = 0.18 * (5 - i);
+            ctx.fillStyle = i > 2 ? '#ff6a1f' : '#ffd23f';
+            ctx.beginPath();
+            ctx.arc(mx + i * T * 0.22, my - i * T * 0.5, T * (0.32 - i * 0.04), 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = '#5a3a2a';
+          ctx.strokeStyle = '#14101c';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(mx, my, T * 0.34, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#8a6a50';
+          ctx.fillRect(mx - T * 0.15, my - T * 0.15, T * 0.12, T * 0.12);
+        }
+      }
+    }
+    if (since < sec(2)) {
+      const text = ev.kind === 'meteor' ? '☄️ ¡LLUVIA DE METEORITOS!' : ev.kind === 'rain' ? '🎁 ¡LLUVIA DE PODERES!' : '🌍 ¡TERREMOTO!';
+      const color = ev.kind === 'meteor' ? '#ff6a6a' : ev.kind === 'rain' ? '#ffe14d' : '#ffb36a';
+      const pop = Math.min(1, since / sec(0.2));
+      ctx.globalAlpha = since > sec(1.6) ? Math.max(0, (sec(2) - since) / sec(0.4)) : 1;
+      this.banner(text, bx + (W * T) / 2, by + H * T * 0.18, T * 0.62 * (0.6 + 0.4 * pop), color);
+      ctx.globalAlpha = 1;
+    }
   }
 
   private banner(text: string, x: number, y: number, size: number, color = '#ffd23f'): void {
