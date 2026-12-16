@@ -71,7 +71,7 @@ function overlaps(p: Player, x: number, y: number, r = 0.999): boolean {
   return Math.abs(p.x - x) < r && Math.abs(p.y - y) < r;
 }
 
-/** Velocidad efectiva (con el pánico de Coraje). */
+/** Velocidad efectiva (con el pánico de Tiko). */
 export function speedOf(p: Player): number {
   return p.boost > 0 ? q(p.speed * BOOST_MULT) : p.speed;
 }
@@ -287,17 +287,17 @@ function useAbility(s: GameState, p: Player): boolean {
   const dy = DY[f];
   const foes = s.players.filter((o) => o.alive && o.id !== p.id);
   switch (p.char) {
-    case 'ben': p.invuln = sec(2.5); return true;
-    case 'steven': p.shield = sec(6); return true;
-    case 'blossom': p.fly = sec(2.5); return true;
-    case 'dexter': return placeBomb(s, p, cx, cy, QUICK_FUSE_TICKS);
-    case 'finn': {
+    case 'torti': p.invuln = sec(2.5); return true;
+    case 'glub': p.shield = sec(6); return true;
+    case 'zum': p.fly = sec(2.5); return true;
+    case 'volt': return placeBomb(s, p, cx, cy, QUICK_FUSE_TICKS);
+    case 'pip': {
       const tx = cx + dx * 2;
       const ty = cy + dy * 2;
       if (tileAt(s, tx, ty) === T_EMPTY && !bombAt(s, tx, ty)) { p.x = tx; p.y = ty; return true; }
       return false;
     }
-    case 'jake': {
+    case 'gomi': {
       for (let i = 3; i >= 1; i--) {
         let pathOk = true;
         for (let j = 1; j < i; j++) if (tileAt(s, cx + dx * j, cy + dy * j) === T_WALL) pathOk = false;
@@ -305,13 +305,13 @@ function useAbility(s: GameState, p: Player): boolean {
       }
       return false;
     }
-    case 'gumball': {
+    case 'rolo': {
       const tx = cx + dx;
       const ty = cy + dy;
       if (s.players.some((o) => o.alive && overlaps(o, tx, ty, 0.8))) return false;
       return placeBomb(s, p, tx, ty, FUSE_TICKS, f);
     }
-    case 'chowder': {
+    case 'chomp': {
       let best = -1;
       let bestD = Infinity;
       s.powerups.forEach((pu, i) => {
@@ -324,11 +324,11 @@ function useAbility(s: GameState, p: Player): boolean {
       s.events.push({ e: 'pick', id: p.id, kind: pu.kind });
       return true;
     }
-    case 'courage': p.boost = sec(3); return true;
-    case 'skips': p.invuln = sec(3.5); return true;
-    case 'hfghost': p.fly = sec(3); return true;
-    case 'jerry': p.hide = sec(4); return true;
-    case 'blue': {
+    case 'tiko': p.boost = sec(3); return true;
+    case 'lata': p.invuln = sec(3.5); return true;
+    case 'bruma': p.fly = sec(3); return true;
+    case 'cami': p.hide = sec(4); return true;
+    case 'dino': {
       let any = false;
       for (let d = 1; d <= 4; d++) {
         const b = bombAt(s, cx + DX[d], cy + DY[d]);
@@ -336,11 +336,11 @@ function useAbility(s: GameState, p: Player): boolean {
       }
       return any;
     }
-    case 'mandy': {
+    case 'ulu': {
       for (const o of foes) if (Math.hypot(o.x - p.x, o.y - p.y) <= 3) o.stun = sec(1.5);
       return true;
     }
-    case 'knd3': {
+    case 'prisma': {
       for (let i = 1; i <= 4; i++) {
         const tx = cx + dx * i;
         const ty = cy + dy * i;
@@ -349,7 +349,7 @@ function useAbility(s: GameState, p: Player): boolean {
       }
       return true;
     }
-    case 'buttercup': {
+    case 'roco': {
       let broke = false;
       for (let i = 1; i <= 2; i++) {
         const tx = cx + dx * i;
@@ -366,7 +366,7 @@ function useAbility(s: GameState, p: Player): boolean {
       }
       return broke;
     }
-    case 'shaggy': {
+    case 'nevado': {
       let broke = false;
       for (let oy = -1; oy <= 1; oy++) {
         for (let ox = -1; ox <= 1; ox++) {
@@ -380,32 +380,32 @@ function useAbility(s: GameState, p: Player): boolean {
       if (broke) s.events.push({ e: 'crush', x: cx, y: cy });
       return broke;
     }
-    case 'grim': {
+    case 'zigzag': {
       const t = farTile(s, p);
       if (t === null) return false;
       p.x = t % W;
       p.y = (t / W) | 0;
       return true;
     }
-    case 'scooby': {
+    case 'luki': {
       const kinds = [PU_BOMB, PU_FIRE, PU_SPEED, PU_BOMB, PU_FIRE, PU_KICK];
       const kind = kinds[Math.floor(rand(s) * kinds.length)];
       applyPowerup(p, kind);
       s.events.push({ e: 'pick', id: p.id, kind });
       return true;
     }
-    case 'knd1': {
+    case 'mecha': {
       const mine = s.bombs.filter((b) => b.owner === p.id);
       for (const b of mine) b.fuse = 1;
       return mine.length > 0;
     }
-    case 'knd2': {
+    case 'palomo': {
       const target = foes
         .filter((o) => o.hide === 0 && Math.hypot(o.x - p.x, o.y - p.y) <= 5)
         .sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y))[0];
       return !!target && placeBomb(s, p, Math.round(target.x), Math.round(target.y), FUSE_TICKS, NONE, true);
     }
-    case 'knd4': {
+    case 'toro': {
       let n = 0;
       while (n < 3 && !blockedFor(s, p, cx + dx * (n + 1), cy + dy * (n + 1))) n++;
       if (!n) return false;
@@ -413,12 +413,12 @@ function useAbility(s: GameState, p: Player): boolean {
       p.y = cy + dy * n;
       return true;
     }
-    case 'knd5': {
+    case 'tuerca': {
       const before = s.bombs.length;
       s.bombs = s.bombs.filter((b) => b.owner === p.id || Math.abs(b.x - cx) + Math.abs(b.y - cy) > 2);
       return s.bombs.length < before;
     }
-    case 'rigby': {
+    case 'zaz': {
       const target = foes
         .filter((o) => o.hide === 0)
         .sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y))[0];
@@ -430,7 +430,7 @@ function useAbility(s: GameState, p: Player): boolean {
       p.y = ty;
       return true;
     }
-    case 'mordecai': {
+    case 'ardi': {
       for (const n of [3, 2]) {
         const tx = cx + dx * n;
         const ty = cy + dy * n;

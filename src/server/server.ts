@@ -166,7 +166,7 @@ wss.on('connection', (ws: WebSocket & { alive?: boolean }) => {
         const r = new Room(code, () => rooms.delete(code));
         rooms.set(code, r);
         sess.room = r;
-        r.addHuman(sess.id, cleanName(msg.name), isCharId(msg.char) ? msg.char : 'finn', send);
+        r.addHuman(sess.id, cleanName(msg.name), isCharId(msg.char) ? msg.char : 'pip', send);
         console.log(`[sala ${code}] creada`);
         break;
       }
@@ -176,7 +176,7 @@ wss.on('connection', (ws: WebSocket & { alive?: boolean }) => {
         if (!r) return reply({ t: 'error', msg: `No existe la sala ${code}.` });
         if (sess.room === r) return;
         leaveRoom();
-        const err = r.addHuman(sess.id, cleanName(msg.name), isCharId(msg.char) ? (msg.char as CharId) : 'finn', send);
+        const err = r.addHuman(sess.id, cleanName(msg.name), isCharId(msg.char) ? (msg.char as CharId) : 'pip', send);
         if (err) return reply({ t: 'error', msg: err });
         sess.room = r;
         console.log(`[sala ${code}] se unió el jugador ${sess.id}`);
@@ -216,4 +216,4 @@ setInterval(() => {
   }
 }, 25000);
 
-server.listen(PORT, () => console.log(`CN Bomber escuchando en http://localhost:${PORT}`));
+server.listen(PORT, () => console.log(`Kabum Party escuchando en http://localhost:${PORT}`));

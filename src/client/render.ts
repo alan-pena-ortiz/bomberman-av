@@ -326,7 +326,7 @@ export class Renderer {
     }
     const bob = p.moving && p.stun === 0 ? Math.abs(Math.sin(v.now / 85)) * T * 0.08 : 0;
     const lift = p.fly > 0 ? T * 0.35 : 0;
-    // Jerry escondido: casi invisible para los demás, translúcido para sí mismo.
+    // Cami camuflada: casi invisible para los demás, translúcido para sí mismo.
     const vis = p.hide > 0 ? (p.id === v.meId ? 0.45 : 0.07 + Math.abs(Math.sin(v.now / 300)) * 0.06) : 1;
     ctx.globalAlpha = vis;
     ctx.fillStyle = 'rgba(0,0,0,0.3)';
@@ -350,7 +350,7 @@ export class Renderer {
       ctx.globalAlpha = vis;
     }
     if (p.invuln > 0 && Math.floor(v.now / 70) % 2) ctx.globalAlpha = vis * 0.45;
-    if (p.char === 'ben' && p.invuln > 0) {
+    if (p.char === 'torti' && p.invuln > 0) {
       ctx.fillStyle = 'rgba(57,255,20,0.35)';
       ctx.beginPath();
       ctx.arc(cx, cy - T * 0.1 - bob, T * 0.62, 0, Math.PI * 2);
