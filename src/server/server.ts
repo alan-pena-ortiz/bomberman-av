@@ -67,7 +67,10 @@ function cleanName(v: unknown): string {
 }
 
 let nextId = 1;
-const GRACE_MS = 120_000;
+// Tiempo que se guarda el lugar de quien pierde la conexión: largo en el lobby (te da tiempo de
+// mandar el código por WhatsApp con calma), más corto en partida (tu personaje queda quieto).
+const GRACE_LOBBY_MS = 10 * 60_000;
+const GRACE_PLAYING_MS = 2 * 60_000;
 
 /** Sesión de un jugador: sobrevive a cortes de conexión (iOS suspende Safari al cambiar de app). */
 interface Session {
@@ -123,7 +126,7 @@ wss.on('connection', (ws: WebSocket & { alive?: boolean }) => {
     s.grace = setTimeout(() => {
       console.log(`[sala ${s.room?.code}] jugador ${s.id} no volvió`);
       endSession(s);
-    }, GRACE_MS);
+    }, s.room?.status === 'playing' ? GRACE_PLAYING_MS : GRACE_LOBBY_MS);
   });
   ws.on('message', (raw) => {
     let msg: ClientMsg;

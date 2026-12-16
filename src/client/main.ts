@@ -314,10 +314,11 @@ class OnlineSession implements Session {
 
 // ---------------------------------------------------------------- reconexión
 // iOS suspende Safari (y corta el WebSocket) al cambiar de app, p. ej. para mandar la invitación.
-// El servidor guarda el lugar 2 min; aquí nos reconectamos solos y retomamos la sesión con el token.
+// El servidor guarda el lugar (10 min en el lobby, 2 en partida); aquí nos reconectamos solos y
+// retomamos la sesión con el token. Si ya no existe, el servidor responde 'resumeFailed'.
 
 const SAVE_KEY = 'cnb-session';
-const RESUME_WINDOW_MS = 110_000;
+const RESUME_WINDOW_MS = 10 * 60_000; // igual que la gracia del lobby en el servidor
 let myToken = '';
 let resumeToken: string | null = null;
 let reconnecting = false;
