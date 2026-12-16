@@ -1,9 +1,9 @@
-import { TICK_MS, MAX_PLAYERS, WINS_TO_MATCH, NONE } from '../shared/constants.ts';
+import { TICK_MS, MAX_PLAYERS, WINS_TO_MATCH, NONE, SNAPSHOT_EVERY } from '../shared/constants.ts';
 import { CHAR_IDS, type CharId } from '../shared/characters.ts';
 import { createGame, step } from '../shared/game.ts';
 import { botInput, createBrain, type Brain } from '../shared/bot.ts';
 import { encodeState, type RoomMember, type ServerMsg } from '../shared/protocol.ts';
-import type { GameState, Input } from '../shared/types.ts';
+import type { GameEvent, GameState, Input } from '../shared/types.ts';
 
 interface QueuedInput { seq: number; dir: number; bomb: boolean; ability: boolean }
 
@@ -32,6 +32,9 @@ export class Room {
   round = 0;
   matchWinner: number | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
+  private lastTime = 0;
+  private acc = 0;
+  private events: GameEvent[] = [];
   private pending: ReturnType<typeof setTimeout> | null = null;
   private roundDone = false;
   private nextBotId = -1;
@@ -157,7 +160,19 @@ export class Room {
     for (const m of this.members) { m.queue = []; m.lastDir = NONE; m.ack = 0; }
     this.game = createGame(this.members.map((m) => ({ id: m.id, name: m.name, char: m.char })), (Math.random() * 2 ** 31) | 0);
     this.broadcast({ t: 'round', round: this.round });
-    this.timer = setInterval(() => this.tick(), TICK_MS);
+    this.events = [];
+    this.acc = 0;
+    this.lastTime = performance.now();
+    // Bucle de paso fijo: setInterval no es exacto, así que se recuperan los ticks atrasados.
+    this.timer = setInterval(() => {
+      const now = performance.now();
+      this.acc = Math.min(this.acc + now - this.lastTime, TICK_MS * 10);
+      this.lastTime = now;
+      while (this.acc >= TICK_MS && this.timer) {
+        this.acc -= TICK_MS;
+        this.tick();
+      }
+    }, TICK_MS / 2);
   }
 
   private tick(): void {
@@ -176,8 +191,15 @@ export class Room {
       } else inputs[m.id] = { dir: m.lastDir, bomb: false, ability: false };
     }
     step(g, inputs);
-    for (const p of g.players) p.ack = this.members.find((m) => m.id === p.id)?.ack ?? 0;
-    this.broadcast({ t: 'state', s: encodeState(g) });
+    this.events.push(...g.events);
+    const over = g.phase === 'over';
+    if (g.tick % SNAPSHOT_EVERY === 0 || over) {
+      for (const p of g.players) p.ack = this.members.find((m) => m.id === p.id)?.ack ?? 0;
+      const w = encodeState(g);
+      w.events = this.events; // eventos de todos los ticks desde el último envío
+      this.events = [];
+      this.broadcast({ t: 'state', s: w });
+    }
 
     if (g.phase === 'over' && !this.roundDone) {
       this.roundDone = true;

@@ -1,5 +1,5 @@
 import {
-  W, H, FUSE_TICKS, QUICK_FUSE_TICKS, FLAME_TICKS, SLIDE_TICKS, BASE_SPEED, SPEED_STEP, MAX_SPEED,
+  W, H, sec, FUSE_TICKS, QUICK_FUSE_TICKS, FLAME_TICKS, SLIDE_TICKS, BASE_SPEED, SPEED_STEP, MAX_SPEED,
   START_BOMBS, START_FIRE, MAX_BOMBS, MAX_FIRE, SUDDEN_DEATH_TICK, BOOST_MULT, LIVES, RESPAWN_TICKS, RESPAWN_INVULN, SUDDEN_DEATH_EVERY, END_DELAY_TICKS,
   T_EMPTY, T_WALL, T_BLOCK, NONE, UP, DOWN, LEFT, RIGHT, DX, DY, PU_BOMB, PU_FIRE, PU_SPEED, PU_KICK, SPAWNS,
 } from './constants.ts';
@@ -148,7 +148,7 @@ function respawn(s: GameState, p: Player): void {
     if (s.tick >= SUDDEN_DEATH_TICK) {
       p.lives = 0;
       p.respawnAt = -1;
-    } else p.respawnAt = s.tick + 5; // reintentar pronto
+    } else p.respawnAt = s.tick + sec(0.25); // reintentar pronto
     return;
   }
   p.x = t % W;
@@ -287,9 +287,9 @@ function useAbility(s: GameState, p: Player): boolean {
   const dy = DY[f];
   const foes = s.players.filter((o) => o.alive && o.id !== p.id);
   switch (p.char) {
-    case 'ben': p.invuln = 50; return true;
-    case 'steven': p.shield = 120; return true;
-    case 'blossom': p.fly = 50; return true;
+    case 'ben': p.invuln = sec(2.5); return true;
+    case 'steven': p.shield = sec(6); return true;
+    case 'blossom': p.fly = sec(2.5); return true;
     case 'dexter': return placeBomb(s, p, cx, cy, QUICK_FUSE_TICKS);
     case 'finn': {
       const tx = cx + dx * 2;
@@ -324,10 +324,10 @@ function useAbility(s: GameState, p: Player): boolean {
       s.events.push({ e: 'pick', id: p.id, kind: pu.kind });
       return true;
     }
-    case 'courage': p.boost = 60; return true;
-    case 'skips': p.invuln = 70; return true;
-    case 'hfghost': p.fly = 60; return true;
-    case 'jerry': p.hide = 80; return true;
+    case 'courage': p.boost = sec(3); return true;
+    case 'skips': p.invuln = sec(3.5); return true;
+    case 'hfghost': p.fly = sec(3); return true;
+    case 'jerry': p.hide = sec(4); return true;
     case 'blue': {
       let any = false;
       for (let d = 1; d <= 4; d++) {
@@ -337,7 +337,7 @@ function useAbility(s: GameState, p: Player): boolean {
       return any;
     }
     case 'mandy': {
-      for (const o of foes) if (Math.hypot(o.x - p.x, o.y - p.y) <= 3) o.stun = 30;
+      for (const o of foes) if (Math.hypot(o.x - p.x, o.y - p.y) <= 3) o.stun = sec(1.5);
       return true;
     }
     case 'knd3': {
@@ -345,7 +345,7 @@ function useAbility(s: GameState, p: Player): boolean {
         const tx = cx + dx * i;
         const ty = cy + dy * i;
         if (tileAt(s, tx, ty) !== T_EMPTY) break;
-        for (const o of foes) if (Math.round(o.x) === tx && Math.round(o.y) === ty) o.stun = 40;
+        for (const o of foes) if (Math.round(o.x) === tx && Math.round(o.y) === ty) o.stun = sec(2);
       }
       return true;
     }
@@ -485,7 +485,7 @@ export function step(s: GameState, inputs: Record<number, Input | undefined>): v
     }
     if (inp.bomb) placeBomb(s, p, Math.round(p.x), Math.round(p.y));
     if (inp.ability && p.cd === 0 && useAbility(s, p)) {
-      p.cd = getChar(p.char).cooldown;
+      p.cd = sec(getChar(p.char).cooldown);
       s.events.push({ e: 'ability', id: p.id });
     }
     for (const b of s.bombs) if (b.passers.length) b.passers = b.passers.filter((id) => id !== p.id || overlaps(p, b.x, b.y));
@@ -540,7 +540,7 @@ export function step(s: GameState, inputs: Record<number, Input | undefined>): v
     if (!s.flames.some((f) => f.x === tx && f.y === ty)) continue;
     if (p.shield > 0) {
       p.shield = 0;
-      p.invuln = 20;
+      p.invuln = sec(1);
       s.events.push({ e: 'shield', id: p.id });
     } else kill(s, p);
   }

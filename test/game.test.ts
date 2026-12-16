@@ -2,7 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createGame, step, tileAt, NO_INPUT } from '../src/shared/game.ts';
 import { createBrain, botInput } from '../src/shared/bot.ts';
-import { W, H, T_WALL, T_EMPTY, T_BLOCK, FUSE_TICKS, RIGHT, LEFT, DOWN, PU_FIRE, SUDDEN_DEATH_TICK, LIVES, RESPAWN_TICKS } from '../src/shared/constants.ts';
+import { W, H, T_WALL, T_EMPTY, T_BLOCK, FUSE_TICKS, RIGHT, LEFT, DOWN, PU_FIRE, SUDDEN_DEATH_TICK, LIVES, RESPAWN_TICKS, BASE_SPEED, TICK_RATE, sec } from '../src/shared/constants.ts';
+
+/** Ticks para recorrer una casilla a velocidad base. */
+const TILE = Math.ceil(1 / BASE_SPEED);
 import { CHAR_IDS, type CharId } from '../src/shared/characters.ts';
 import type { GameState, Input } from '../src/shared/types.ts';
 import { encodeState, decodeState } from '../src/shared/protocol.ts';
@@ -34,8 +37,8 @@ test('no se atraviesan muros', () => {
 test('se camina y se alinea al carril', () => {
   const s = two();
   clearAll(s);
-  run(s, 8, { 1: { dir: RIGHT, bomb: false, ability: false } });
-  assert.equal(s.players[0].x, 2);
+  run(s, TILE, { 1: { dir: RIGHT, bomb: false, ability: false } });
+  assert.ok(Math.abs(s.players[0].x - 2) < 0.1, `x=${s.players[0].x}`);
   run(s, 3, { 1: { dir: DOWN, bomb: false, ability: false } });
   // (2,2) es pilar: no puede bajar
   assert.equal(s.players[0].y, 1);
@@ -64,7 +67,7 @@ test('reacción en cadena', () => {
   clearAll(s);
   s.players[0].bombs = 2;
   step(s, { 1: { dir: 0, bomb: true, ability: false } });
-  run(s, 8, { 1: { dir: RIGHT, bomb: false, ability: false } });
+  run(s, TILE, { 1: { dir: RIGHT, bomb: false, ability: false } });
   step(s, { 1: { dir: 0, bomb: true, ability: false } });
   assert.equal(s.bombs.length, 2);
   run(s, FUSE_TICKS - 9);
@@ -75,17 +78,17 @@ test('se puede salir de la propia bomba pero no volver a entrar', () => {
   const s = two();
   clearAll(s);
   step(s, { 1: { dir: 0, bomb: true, ability: false } });
-  run(s, 8, { 1: { dir: RIGHT, bomb: false, ability: false } });
-  assert.equal(s.players[0].x, 2);
-  run(s, 8, { 1: { dir: LEFT, bomb: false, ability: false } });
-  assert.equal(s.players[0].x, 2);
+  run(s, TILE, { 1: { dir: RIGHT, bomb: false, ability: false } });
+  assert.ok(s.players[0].x >= 2, `x=${s.players[0].x}`);
+  run(s, TILE, { 1: { dir: LEFT, bomb: false, ability: false } });
+  assert.equal(s.players[0].x, 2, 'la bomba bloquea el regreso');
 });
 
 test('power-up se recoge', () => {
   const s = two();
   clearAll(s);
   s.powerups.push({ x: 2, y: 1, kind: PU_FIRE });
-  run(s, 8, { 1: { dir: RIGHT, bomb: false, ability: false } });
+  run(s, TILE, { 1: { dir: RIGHT, bomb: false, ability: false } });
   assert.equal(s.players[0].fire, 3);
   assert.equal(s.powerups.length, 0);
 });
@@ -111,7 +114,7 @@ test('escudo de Steven aguanta una explosión', () => {
 
 test('muerte súbita termina la partida', () => {
   const s = two();
-  run(s, SUDDEN_DEATH_TICK + 5 * 200);
+  run(s, SUDDEN_DEATH_TICK + sec(60));
   assert.equal(s.phase, 'over');
 });
 
@@ -129,7 +132,7 @@ test('4 bots juegan partidas completas sin colgarse', () => {
     const s = createGame([0, 1, 2, 3].map((i) => ({ id: i + 1, name: 'b' + i, char: chars[i] })), seed);
     const brains = s.players.map((p) => createBrain(seed * 10 + p.id));
     let ticks = 0;
-    while (s.phase === 'play' && ticks < 8000) {
+    while (s.phase === 'play' && ticks < sec(400)) {
       const inputs: Record<number, Input> = {};
       s.players.forEach((p, i) => (inputs[p.id] = p.alive ? botInput(s, p, brains[i]) : NO_INPUT));
       step(s, inputs);
@@ -144,7 +147,7 @@ test('los bots no se suicidan enseguida', () => {
   for (let seed = 1; seed <= 10; seed++) {
     const s = createGame([{ id: 1, name: 'x', char: 'finn' }, { id: 2, name: 'y', char: 'jake' }], seed);
     const brains = [createBrain(seed), createBrain(seed + 99)];
-    for (let t = 0; t < 600; t++) {
+    for (let t = 0; t < sec(30); t++) {
       step(s, { 1: botInput(s, s.players[0], brains[0]), 2: botInput(s, s.players[1], brains[1]) });
     }
     survived += s.players.filter((p) => p.alive).length;
@@ -171,7 +174,7 @@ test('tres vidas: reaparece con invulnerabilidad y queda fuera a la tercera', ()
     }
   }
   assert.equal(a.alive, false);
-  run(s, 40);
+  run(s, sec(2));
   assert.equal(s.phase, 'over');
   assert.equal(s.winner, 2);
 });
@@ -183,7 +186,7 @@ test('el ganador es el último con vidas, aunque esté esperando reaparecer', ()
   a.invuln = b.invuln = 0;
   s.flames.push({ x: Math.round(a.x), y: Math.round(a.y), t: 5, spawn: 0 }, { x: Math.round(b.x), y: Math.round(b.y), t: 5, spawn: 0 });
   step(s, {});
-  run(s, 40);
+  run(s, sec(2));
   assert.equal(s.phase, 'over');
   assert.equal(s.winner, a.id);
 });
@@ -208,8 +211,8 @@ test('Mandy paraliza a quien está cerca', () => {
 test('Número 1 detona sus bombas a distancia', () => {
   const s = duo('knd1');
   step(s, { 1: { dir: 0, bomb: true, ability: false } });
-  run(s, 8, { 1: { dir: RIGHT, bomb: false, ability: false } });
-  run(s, 8, { 1: { dir: RIGHT, bomb: false, ability: false } });
+  run(s, TILE, { 1: { dir: RIGHT, bomb: false, ability: false } });
+  run(s, TILE, { 1: { dir: RIGHT, bomb: false, ability: false } });
   assert.equal(s.bombs.length, 1);
   step(s, { 1: ab });
   assert.equal(s.bombs.length, 0);
@@ -242,8 +245,8 @@ test('Número 5 desarma bombas enemigas cercanas', () => {
 test('Coraje corre más rápido con pánico', () => {
   const s = duo('courage');
   step(s, { 1: ab });
-  run(s, 4, { 1: { dir: RIGHT, bomb: false, ability: false } });
-  assert.ok(s.players[0].x > 1 + 4 * 0.125, `x=${s.players[0].x}`);
+  run(s, 10, { 1: { dir: RIGHT, bomb: false, ability: false } });
+  assert.ok(s.players[0].x > 1 + 10 * BASE_SPEED * 1.3, `x=${s.players[0].x}`);
 });
 
 test('todas las habilidades se pueden usar sin romper nada', () => {
@@ -254,7 +257,7 @@ test('todas las habilidades se pueden usar sin romper nada', () => {
     s.players[0].facing = RIGHT;
     step(s, { 1: { dir: 0, bomb: true, ability: false } });
     step(s, { 1: ab });
-    run(s, 80);
+    run(s, sec(4));
     assert.ok(s.players.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)), c);
   }
 });

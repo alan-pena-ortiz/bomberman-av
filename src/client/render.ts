@@ -1,4 +1,4 @@
-import { W, H, SLOT_COLORS, T_WALL, T_BLOCK, SUDDEN_DEATH_TICK, TICK_RATE, WINS_TO_MATCH, LIVES } from '../shared/constants.ts';
+import { W, H, SLOT_COLORS, T_WALL, T_BLOCK, SUDDEN_DEATH_TICK, TICK_RATE, WINS_TO_MATCH, LIVES, sec } from '../shared/constants.ts';
 import { getChar } from '../shared/characters.ts';
 import type { GameState, Player } from '../shared/types.ts';
 import { TILES, charSprite, puSprite } from './sprites.ts';
@@ -27,10 +27,13 @@ export interface ControlsView {
 
 export interface View {
   s: GameState;
-  prev: GameState | null;
+  prev: Pick<GameState, 'bombs' | 'players'> | null;
   alpha: number;
   meId: number | null;
-  mePos: { x: number; y: number } | null;
+  /** Posición a dibujar (predicción propia / interpolación de red); null = usar el estado. */
+  posOf?: (p: Player) => { x: number; y: number } | null;
+  /** Bombas recién puestas que el servidor aún no confirma (para que se vean al instante). */
+  ghostBombs?: { x: number; y: number }[];
   wins: Record<number, number>;
   round: number;
   controls: ControlsView;
@@ -99,6 +102,10 @@ export class Renderer {
   ctx: CanvasRenderingContext2D;
   layout: Layout;
   private dpr = 1;
+  private board = document.createElement('canvas');
+  private boardKey = '';
+  private hud = document.createElement('canvas');
+  private hudKey = '';
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -108,7 +115,9 @@ export class Renderer {
   }
 
   resize(): void {
-    this.dpr = Math.min(3, window.devicePixelRatio || 1);
+    // 2x es suficiente para pixel art y la mitad de trabajo que 3x en iPhone.
+    this.dpr = Math.min(2, window.devicePixelRatio || 1);
+    this.boardKey = this.hudKey = '';
     const w = innerWidth;
     const h = innerHeight;
     this.canvas.width = Math.round(w * this.dpr);
@@ -146,20 +155,31 @@ export class Renderer {
     ctx.fillStyle = '#1b1530';
     ctx.fillRect(0, 0, L.w, L.h);
 
-    // Tablero
-    for (let y = 0; y < H; y++) {
-      for (let x = 0; x < W; x++) {
-        const t = s.grid[y * W + x];
-        const px = bx + x * T;
-        const py = by + y * T;
-        if (t === T_WALL) ctx.drawImage(TILES.wall, px, py, T, T);
-        else {
-          ctx.drawImage((x + y) % 2 ? TILES.floorA : TILES.floorB, px, py, T, T);
-          if (t === T_BLOCK) ctx.drawImage(TILES.block, px, py, T, T);
-          else if (y > 0 && s.grid[(y - 1) * W + x] !== 0) ctx.drawImage(TILES.shadow, px, py, T, T);
+    // Tablero: se redibuja solo cuando cambia (bloques rotos, muerte súbita).
+    const key = s.grid.join('') + T + this.dpr;
+    if (key !== this.boardKey) {
+      this.boardKey = key;
+      const c = this.board;
+      c.width = W * T * this.dpr;
+      c.height = H * T * this.dpr;
+      const g = c.getContext('2d')!;
+      g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      g.imageSmoothingEnabled = false;
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          const t = s.grid[y * W + x];
+          const px = x * T;
+          const py = y * T;
+          if (t === T_WALL) g.drawImage(TILES.wall, px, py, T, T);
+          else {
+            g.drawImage((x + y) % 2 ? TILES.floorA : TILES.floorB, px, py, T, T);
+            if (t === T_BLOCK) g.drawImage(TILES.block, px, py, T, T);
+            else if (y > 0 && s.grid[(y - 1) * W + x] !== 0) g.drawImage(TILES.shadow, px, py, T, T);
+          }
         }
       }
     }
+    ctx.drawImage(this.board, bx, by, W * T, H * T);
 
     // Power-ups
     for (const pu of s.powerups) {
@@ -176,20 +196,22 @@ export class Renderer {
 
     // Bombas
     const prevBombs = new Map((v.prev?.bombs ?? []).map((b) => [b.id, b]));
-    for (const b of s.bombs) {
+    const ghosts = (v.ghostBombs ?? []).map((g, i) => ({ id: -1 - i, x: g.x, y: g.y, fuse: 999 }));
+    for (const b of [...s.bombs, ...ghosts]) {
       const pb = prevBombs.get(b.id);
       const x = pb ? lerp(pb.x, b.x, v.alpha) : b.x;
       const y = pb ? lerp(pb.y, b.y, v.alpha) : b.y;
       const cx = bx + (x + 0.5) * T;
       const cy = by + (y + 0.5) * T;
-      const rate = b.fuse < 15 ? 40 : 90;
+      const late = b.fuse < sec(0.75);
+      const rate = late ? 40 : 90;
       const pulse = 1 + Math.sin(v.now / rate) * 0.07;
       const r = T * 0.36 * pulse;
       ctx.fillStyle = 'rgba(0,0,0,0.3)';
       ctx.beginPath();
       ctx.ellipse(cx, cy + T * 0.32, T * 0.3, T * 0.1, 0, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = b.fuse < 15 && Math.floor(v.now / 80) % 2 ? '#5a1010' : '#1d1d2b';
+      ctx.fillStyle = late && Math.floor(v.now / 80) % 2 ? '#5a1010' : '#1d1d2b';
       ctx.beginPath();
       ctx.arc(cx, cy + T * 0.05, r, 0, Math.PI * 2);
       ctx.fill();
@@ -239,7 +261,8 @@ export class Renderer {
       .map((p) => {
         let x = p.x;
         let y = p.y;
-        if (p.id === v.meId && v.mePos && p.alive) ({ x, y } = v.mePos);
+        const ext = p.alive ? v.posOf?.(p) : null;
+        if (ext) ({ x, y } = ext);
         else {
           const pp = prevPlayers.get(p.id);
           if (pp && Math.abs(pp.x - p.x) + Math.abs(pp.y - p.y) < 1.5) {
@@ -254,18 +277,18 @@ export class Renderer {
 
     // Aviso de vidas al morir
     const me = s.players.find((p) => p.id === v.meId);
-    if (me && !me.alive && s.phase === 'play' && s.tick - me.deadAt > 8) {
+    if (me && !me.alive && s.phase === 'play' && s.tick - me.deadAt > sec(0.4)) {
       const msg = me.lives > 0 ? `💔 Te ${me.lives === 1 ? 'queda 1 vida' : `quedan ${me.lives} vidas`}` : '☠ Eliminado';
       this.banner(msg, bx + (W * T) / 2, by + H * T * 0.3, T * 0.75, me.lives > 0 ? '#ff8fa3' : '#cccccc');
     }
 
     // Cartel de ronda
-    if (s.tick < 40) {
-      ctx.globalAlpha = Math.min(1, (40 - s.tick) / 15);
-      this.banner(s.tick < 25 ? `RONDA ${v.round}` : '¡YA!', bx + (W * T) / 2, by + (H * T) / 2, T * 1.3);
+    if (s.tick < sec(2)) {
+      ctx.globalAlpha = Math.min(1, (sec(2) - s.tick) / sec(0.75));
+      this.banner(s.tick < sec(1.25) ? `RONDA ${v.round}` : '¡YA!', bx + (W * T) / 2, by + (H * T) / 2, T * 1.3);
       ctx.globalAlpha = 1;
     }
-    if (s.tick >= SUDDEN_DEATH_TICK && s.tick < SUDDEN_DEATH_TICK + 50 && Math.floor(v.now / 200) % 2) {
+    if (s.tick >= SUDDEN_DEATH_TICK && s.tick < SUDDEN_DEATH_TICK + sec(2.5) && Math.floor(v.now / 200) % 2) {
       this.banner('¡MUERTE SÚBITA!', bx + (W * T) / 2, by + (H * T) / 2, T * 0.9, '#ff5252');
     }
 
@@ -294,9 +317,10 @@ export class Renderer {
     const flip = p.facing === 3;
     if (!p.alive) {
       const age = v.s.tick - p.deadAt;
-      if (p.deadAt < 0 || age > 24) return;
-      ctx.globalAlpha = Math.max(0, 1 - age / 24);
-      ctx.drawImage(charSprite(p.char, flip), cx - S / 2, cy - S * 0.62 - age * T * 0.04, S, S);
+      const life = sec(1.2);
+      if (p.deadAt < 0 || age > life) return;
+      ctx.globalAlpha = Math.max(0, 1 - age / life);
+      ctx.drawImage(charSprite(p.char, flip), cx - S / 2, cy - S * 0.62 - (age / life) * T, S, S);
       ctx.globalAlpha = 1;
       return;
     }
@@ -369,8 +393,8 @@ export class Renderer {
     }
   }
 
+  /** El HUD (texto + emojis, caro en iPhone) se dibuja en una capa aparte y solo cuando cambia. */
   private drawHud(v: View): void {
-    const { ctx } = this;
     const L = this.layout;
     const { hud } = L;
     const s = v.s;
@@ -378,23 +402,46 @@ export class Renderer {
     const n = players.length;
     const secs = Math.max(0, Math.ceil((SUDDEN_DEATH_TICK - s.tick) / TICK_RATE));
     const timer = secs > 0 ? `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}` : '¡SÚBITA!';
-    ctx.textBaseline = 'middle';
-    ctx.textAlign = 'left';
-
-    if (L.landscape) {
-      const rowH = Math.min(46, (hud.h - 40) / Math.max(n, 1));
-      ctx.font = '800 20px system-ui, sans-serif';
-      ctx.fillStyle = secs > 0 ? '#ffffff' : '#ff5252';
-      ctx.fillText('⏱ ' + timer, hud.x, hud.y + 14);
-      players.forEach((p, i) => this.hudChip(v, p, hud.x, hud.y + 36 + i * rowH, hud.w, rowH - 6));
-    } else {
-      const cw = hud.w / Math.max(n, 1);
-      players.forEach((p, i) => this.hudChip(v, p, hud.x + i * cw, hud.y, cw - 4, hud.h));
-      ctx.font = '800 13px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = secs > 0 ? '#ffffff' : '#ff5252';
-      ctx.fillText('⏱ ' + timer, L.w / 2, L.by + H * L.T + 12);
+    const area = hud;
+    if (!L.landscape) {
+      this.ctx.font = '800 13px system-ui, sans-serif';
+      this.ctx.textAlign = 'center';
+      this.ctx.textBaseline = 'middle';
+      this.ctx.fillStyle = secs > 0 ? '#ffffff' : '#ff5252';
+      this.ctx.fillText('⏱ ' + timer, L.w / 2, L.by + H * L.T + 12);
     }
+    const key = JSON.stringify([
+      L.landscape ? timer : '', v.meId, v.wins, L.w, L.h, this.dpr,
+      players.map((p) => [p.id, p.name, p.char, p.alive, p.lives, p.bombs, p.fire]),
+    ]);
+    if (key !== this.hudKey) {
+      this.hudKey = key;
+      const c = this.hud;
+      c.width = Math.ceil(area.w * this.dpr);
+      c.height = Math.ceil(area.h * this.dpr);
+      const g = c.getContext('2d')!;
+      g.setTransform(this.dpr, 0, 0, this.dpr, -area.x * this.dpr, -area.y * this.dpr);
+      g.imageSmoothingEnabled = false;
+      const real = this.ctx;
+      this.ctx = g;
+      try {
+        g.textBaseline = 'middle';
+        g.textAlign = 'left';
+        if (L.landscape) {
+          const rowH = Math.min(46, (hud.h - 40) / Math.max(n, 1));
+          g.font = '800 20px system-ui, sans-serif';
+          g.fillStyle = secs > 0 ? '#ffffff' : '#ff5252';
+          g.fillText('⏱ ' + timer, hud.x, hud.y + 14);
+          players.forEach((p, i) => this.hudChip(v, p, hud.x, hud.y + 36 + i * rowH, hud.w, rowH - 6));
+        } else {
+          const cw = hud.w / Math.max(n, 1);
+          players.forEach((p, i) => this.hudChip(v, p, hud.x + i * cw, hud.y, cw - 4, hud.h));
+        }
+      } finally {
+        this.ctx = real;
+      }
+    }
+    this.ctx.drawImage(this.hud, area.x, area.y, area.w, area.h);
   }
 
   private hudChip(v: View, p: Player, x: number, y: number, w: number, h: number): void {
@@ -481,7 +528,7 @@ export class Renderer {
       ctx.drawImage(charSprite(me.char), a.x - a.r * 0.62, a.y - a.r * 0.62, a.r * 1.24, a.r * 1.24);
       ctx.globalAlpha = 1;
       if (!ready && me.alive) {
-        const frac = me.cd / def.cooldown;
+        const frac = me.cd / sec(def.cooldown);
         ctx.fillStyle = 'rgba(0,0,0,0.5)';
         ctx.beginPath();
         ctx.moveTo(a.x, a.y);

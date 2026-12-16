@@ -1,30 +1,35 @@
 export const W = 15;
 export const H = 13;
 
-export const TICK_RATE = 20;
+// La simulación corre a 60 ticks/s (movimiento fluido); el servidor manda estado a 30/s.
+export const TICK_RATE = 60;
 export const TICK_MS = 1000 / TICK_RATE;
+export const SNAPSHOT_EVERY = 2;
+/** Segundos → ticks. */
+export const sec = (s: number): number => Math.round(s * TICK_RATE);
 
-export const FUSE_TICKS = 50; // 2.5 s
-export const QUICK_FUSE_TICKS = 18; // Dexter
-export const FLAME_TICKS = 10;
-export const SLIDE_TICKS = 2; // una casilla cada 2 ticks al patear
+export const FUSE_TICKS = sec(2.5);
+export const QUICK_FUSE_TICKS = sec(0.9); // Dexter
+export const FLAME_TICKS = sec(0.5);
+export const SLIDE_TICKS = sec(0.08); // una casilla cada 0.08 s al patear
 
-export const BASE_SPEED = 0.125; // casillas por tick
-export const SPEED_STEP = 0.025;
-export const MAX_SPEED = 0.225;
+// Velocidades en casillas por tick (3.5 casillas/s de base, hasta 6).
+export const BASE_SPEED = 3.5 / TICK_RATE;
+export const SPEED_STEP = 0.5 / TICK_RATE;
+export const MAX_SPEED = 6 / TICK_RATE;
 export const START_BOMBS = 1;
 export const START_FIRE = 2;
 export const MAX_BOMBS = 8;
 export const MAX_FIRE = 8;
-export const BOOST_MULT = 1.7;
+export const BOOST_MULT = 1.6;
 
 export const LIVES = 3;
-export const RESPAWN_TICKS = 40; // 2 s fuera antes de reaparecer
-export const RESPAWN_INVULN = 50; // 2.5 s invulnerable al reaparecer
+export const RESPAWN_TICKS = sec(2); // fuera antes de reaparecer
+export const RESPAWN_INVULN = sec(2.5); // invulnerable al reaparecer
 
-export const SUDDEN_DEATH_TICK = 100 * TICK_RATE;
-export const SUDDEN_DEATH_EVERY = 5;
-export const END_DELAY_TICKS = 30;
+export const SUDDEN_DEATH_TICK = sec(100);
+export const SUDDEN_DEATH_EVERY = sec(0.25);
+export const END_DELAY_TICKS = sec(1.5);
 export const WINS_TO_MATCH = 2;
 export const MAX_PLAYERS = 4;
 

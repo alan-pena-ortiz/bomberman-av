@@ -1,4 +1,4 @@
-import { W, H, FUSE_TICKS, FLAME_TICKS, T_EMPTY, T_WALL, T_BLOCK, NONE, UP, DOWN, LEFT, RIGHT, DX, DY, SUDDEN_DEATH_TICK } from './constants.ts';
+import { W, H, sec, QUICK_FUSE_TICKS, FUSE_TICKS, FLAME_TICKS, T_EMPTY, T_WALL, T_BLOCK, NONE, UP, DOWN, LEFT, RIGHT, DX, DY, SUDDEN_DEATH_TICK } from './constants.ts';
 import type { Bomb, GameState, Input, Player } from './types.ts';
 import { rand, tileAt, bombAt, SPIRAL, blastTiles, speedOf } from './game.ts';
 
@@ -47,7 +47,7 @@ export function computeDanger(s: GameState, extra?: Bomb): Danger {
     start[t] = 0;
     end[t] = Math.max(end[t], f.t);
   }
-  if (s.tick >= SUDDEN_DEATH_TICK - 40) {
+  if (s.tick >= SUDDEN_DEATH_TICK - sec(2)) {
     for (let k = s.sd; k < Math.min(SPIRAL.length, s.sd + 10); k++) {
       const [x, y] = SPIRAL[k];
       start[y * W + x] = 0;
@@ -57,7 +57,7 @@ export function computeDanger(s: GameState, extra?: Bomb): Danger {
   return { start, end };
 }
 
-const unsafeAt = (dg: Danger, t: number, time: number) => time >= dg.start[t] - 3 && time <= dg.end[t] + 1;
+const unsafeAt = (dg: Danger, t: number, time: number) => time >= dg.start[t] - sec(0.15) && time <= dg.end[t] + sec(0.05);
 const isSafe = (dg: Danger, t: number) => dg.start[t] === Infinity;
 
 interface Reach {
@@ -81,7 +81,7 @@ function bfs(s: GameState, p: Player, dg: Danger, avoidAllDanger: boolean, origi
       const ny = cy + DY[d];
       const n = ny * W + nx;
       if (dist[n] >= 0 || tileAt(s, nx, ny) !== T_EMPTY || bombAt(s, nx, ny)) continue;
-      const arrival = (dist[c] + 1) * tpt + 2;
+      const arrival = (dist[c] + 1) * tpt + sec(0.1);
       if (avoidAllDanger ? !isSafe(dg, n) : unsafeAt(dg, n, arrival)) continue;
       dist[n] = dist[c] + 1;
       first[n] = c === origin ? n : first[c];
@@ -116,8 +116,9 @@ function dirToward(p: Player, tile: number): number {
   const cx = Math.round(p.x);
   const cy = Math.round(p.y);
   if (tx === cx && ty === cy) {
-    if (Math.abs(p.x - cx) > 0.02) return p.x < cx ? RIGHT : LEFT;
-    if (Math.abs(p.y - cy) > 0.02) return p.y < cy ? DOWN : UP;
+    const tol = speedOf(p) * 0.6; // "suficientemente centrado": evita vibrar alrededor del centro
+    if (Math.abs(p.x - cx) > tol) return p.x < cx ? RIGHT : LEFT;
+    if (Math.abs(p.y - cy) > tol) return p.y < cy ? DOWN : UP;
     return NONE;
   }
   if (tx > cx) return RIGHT;
@@ -174,11 +175,11 @@ export function botInput(s: GameState, p: Player, brain: Brain): Input {
     return out;
   }
 
-  const centered = Math.abs(p.x - cx) < 0.05 && Math.abs(p.y - cy) < 0.05;
+  const centered = Math.abs(p.x - cx) < 0.06 && Math.abs(p.y - cy) < 0.06;
   const myBombs = s.bombs.filter((b) => b.owner === p.id).length;
 
   // 2) Habilidades ofensivas / utilitarias.
-  if (p.cd === 0 && rand(brain) < 0.15) {
+  if (p.cd === 0 && rand(brain) < 0.05) {
     if (p.char === 'chowder' && s.powerups.some((pu) => Math.hypot(pu.x - p.x, pu.y - p.y) <= 4)) {
       out.ability = true;
       return out;
@@ -229,7 +230,7 @@ export function botInput(s: GameState, p: Player, brain: Brain): Input {
     const hitsEnemy = enemyInBlast(s, p, cx, cy);
     if ((hitsEnemy || nextToBlock(s, cx, cy))) {
       const quick = p.char === 'dexter' && hitsEnemy && p.cd === 0;
-      if (canEscape(s, p, cx, cy, quick ? 18 : FUSE_TICKS)) {
+      if (canEscape(s, p, cx, cy, quick ? QUICK_FUSE_TICKS : FUSE_TICKS)) {
         if (quick) out.ability = true;
         else out.bomb = true;
         return out;

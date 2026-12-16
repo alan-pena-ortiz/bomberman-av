@@ -1,4 +1,4 @@
-import { TICK_MS, WINS_TO_MATCH, MAX_PLAYERS } from '../shared/constants.ts';
+import { TICK_MS, WINS_TO_MATCH, MAX_PLAYERS, SNAPSHOT_EVERY } from '../shared/constants.ts';
 import { CHARACTERS, CHAR_IDS, getChar, isCharId, type CharId } from '../shared/characters.ts';
 import { createGame, step, movePlayer, NO_INPUT } from '../shared/game.ts';
 import { botInput, createBrain, type Brain } from '../shared/bot.ts';
@@ -154,15 +154,26 @@ function playEvents(events: GameEvent[]): void {
 
 // ---------------------------------------------------------------- sesiones
 
+type Pos = { x: number; y: number };
+type Snap = Pick<GameState, 'bombs' | 'players'>;
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+const near = (a: Pos, b: Pos) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y) < 1.5;
+
+interface FrameView {
+  prev: Snap | null;
+  alpha: number;
+  posOf: (p: Player) => Pos | null;
+  ghostBombs?: Pos[];
+}
+
 interface Session {
   meId: number;
   curr: GameState | null;
-  prev: GameState | null;
-  currAt: number;
   round: number;
   wins: Record<number, number>;
   update(input: Input): void;
-  mePos(): { x: number; y: number } | null;
+  /** Lo necesario para dibujar este frame; tickAlpha = fracción transcurrida del tick actual. */
+  view(now: number, tickAlpha: number): FrameView;
   quit(): void;
 }
 
@@ -173,10 +184,9 @@ const BOT_NAMES = ['Mojo Jojo', 'Rey Helado', 'Aku', 'Vilgax', 'Mandark', 'Él']
 class LocalSession implements Session {
   meId = 1;
   curr: GameState | null = null;
-  prev: GameState | null = null;
-  currAt = 0;
   round = 0;
   wins: Record<number, number> = {};
+  private prev: Snap | null = null;
   private entrants: Entrant[];
   private brains = new Map<number, Brain>();
   private roundDone = false;
@@ -203,20 +213,32 @@ class LocalSession implements Session {
   update(input: Input): void {
     const s = this.curr;
     if (!s || s.phase === 'over') return;
-    this.prev = structuredClone(s);
+    this.prev = { bombs: s.bombs.map((b) => ({ ...b })), players: s.players.map((p) => ({ ...p })) };
     const inputs: Record<number, Input> = { 1: input };
     for (const p of s.players) {
       const brain = this.brains.get(p.id);
       if (brain) inputs[p.id] = p.alive ? botInput(s, p, brain) : NO_INPUT;
     }
     step(s, inputs);
-    this.currAt = performance.now();
     playEvents(s.events);
     const phase = s.phase as GameState['phase']; // step() lo cambia: evitamos el estrechamiento de tipos
     if (phase === 'over' && !this.roundDone) {
       this.roundDone = true;
       this.roundOver(s.winner ?? -1);
     }
+  }
+
+  view(_now: number, tickAlpha: number): FrameView {
+    const prev = new Map((this.prev?.players ?? []).map((p) => [p.id, p]));
+    return {
+      prev: this.prev,
+      alpha: tickAlpha,
+      posOf: (p) => {
+        const q = prev.get(p.id);
+        if (!q || !q.alive || !near(q, p)) return null;
+        return { x: lerp(q.x, p.x, tickAlpha), y: lerp(q.y, p.y, tickAlpha) };
+      },
+    };
   }
 
   private roundOver(winner: number): void {
@@ -239,26 +261,29 @@ class LocalSession implements Session {
     }
   }
 
-  mePos(): null {
-    return null;
-  }
-
   quit(): void {
     clearTimeout(this.timer);
   }
 }
 
+/** Colchón de interpolación para los demás jugadores (≈100 ms). */
+const INTERP_TICKS = 6;
+
 class OnlineSession implements Session {
   meId: number;
   curr: GameState | null = null;
-  prev: GameState | null = null;
-  currAt = 0;
   round = 0;
   wins: Record<number, number> = {};
+  private prev: GameState | null = null;
+  private currAt = 0;
+  private buf: { tick: number; pos: Map<number, Pos> }[] = [];
+  private offset: number | null = null; // reloj: ms locales − tick × TICK_MS
   private seq = 0;
   private pending: { seq: number; dir: number }[] = [];
   private pred: Player | null = null;
-  private disp: { x: number; y: number } | null = null;
+  private predPrev: Pos | null = null;
+  private corr: Pos = { x: 0, y: 0 };
+  private ghosts: (Pos & { until: number })[] = [];
 
   constructor(meId: number) {
     this.meId = meId;
@@ -267,24 +292,47 @@ class OnlineSession implements Session {
   newRound(r: number): void {
     this.round = r;
     this.curr = this.prev = null;
+    this.buf = [];
+    this.offset = null;
     this.pending = [];
-    this.pred = null;
-    this.disp = null;
+    this.pred = this.predPrev = null;
+    this.corr = { x: 0, y: 0 };
+    this.ghosts = [];
   }
 
   onState(w: WireState): void {
     const s = decodeState(w);
+    const now = performance.now();
     this.prev = this.curr;
     this.curr = s;
-    this.currAt = performance.now();
+    this.currAt = now;
     playEvents(s.events);
+
+    // Reloj del servidor: nos quedamos con el menor retraso visto y aceptamos subidas poco a poco.
+    const est = now - s.tick * TICK_MS;
+    this.offset = this.offset === null || est < this.offset ? est : this.offset + (est - this.offset) * 0.02;
+    this.buf.push({ tick: s.tick, pos: new Map(s.players.filter((p) => p.alive).map((p) => [p.id, { x: p.x, y: p.y }])) });
+    if (this.buf.length > 40) this.buf.shift();
+
+    // Reconciliar la predicción propia con lo que dice el servidor.
     const me = s.players.find((p) => p.id === this.meId);
     if (me && me.alive && s.phase === 'play') {
       this.pending = this.pending.filter((i) => i.seq > me.ack);
       const p = { ...me };
       if (p.stun === 0) for (const i of this.pending) if (i.dir) movePlayer(s, p, i.dir, false);
+      const old = this.pred;
+      if (old && near(old, p)) {
+        // el salto de la corrección se reparte en varios frames
+        this.corr.x += old.x - p.x;
+        this.corr.y += old.y - p.y;
+      } else this.corr = { x: 0, y: 0 };
       this.pred = p;
-    } else this.pred = null;
+      this.predPrev = { x: p.x, y: p.y };
+    } else {
+      this.pred = this.predPrev = null;
+      this.corr = { x: 0, y: 0 };
+    }
+    this.ghosts = this.ghosts.filter((g) => g.until > now && !s.bombs.some((b) => b.x === g.x && b.y === g.y));
   }
 
   update(input: Input): void {
@@ -293,19 +341,50 @@ class OnlineSession implements Session {
     this.seq++;
     net.send({ t: 'i', s: this.seq, d: input.dir, b: input.bomb ? 1 : 0, a: input.ability ? 1 : 0 });
     this.pending.push({ seq: this.seq, dir: input.dir });
-    if (this.pending.length > 40) this.pending.shift();
-    if (this.pred && input.dir && this.pred.stun === 0) movePlayer(s, this.pred, input.dir, false);
+    if (this.pending.length > 120) this.pending.shift();
+    const p = this.pred;
+    if (!p) return;
+    this.predPrev = { x: p.x, y: p.y };
+    if (input.dir && p.stun === 0) movePlayer(s, p, input.dir, false);
+    if (input.bomb) {
+      const x = Math.round(p.x);
+      const y = Math.round(p.y);
+      const mine = s.bombs.filter((b) => b.owner === p.id).length + this.ghosts.length;
+      if (mine < p.bombs && !s.bombs.some((b) => b.x === x && b.y === y)) this.ghosts.push({ x, y, until: performance.now() + 500 });
+    }
   }
 
-  mePos(): { x: number; y: number } | null {
-    const p = this.pred;
-    if (!p) return (this.disp = null);
-    if (!this.disp || Math.hypot(this.disp.x - p.x, this.disp.y - p.y) > 1.2) this.disp = { x: p.x, y: p.y };
-    else {
-      this.disp.x += (p.x - this.disp.x) * 0.45;
-      this.disp.y += (p.y - this.disp.y) * 0.45;
-    }
-    return this.disp;
+  private interp(id: number, rt: number): Pos | null {
+    const buf = this.buf;
+    if (!buf.length) return null;
+    let i = buf.length - 1;
+    while (i > 0 && buf[i].tick > rt) i--;
+    const a = buf[i];
+    const b = buf[i + 1];
+    const pa = a.pos.get(id);
+    if (!b) return pa ?? null;
+    const pb = b.pos.get(id);
+    if (!pa || !pb || !near(pa, pb)) return pb ?? pa ?? null;
+    const t = Math.max(0, Math.min(1, (rt - a.tick) / (b.tick - a.tick)));
+    return { x: lerp(pa.x, pb.x, t), y: lerp(pa.y, pb.y, t) };
+  }
+
+  view(now: number, tickAlpha: number): FrameView {
+    const rt = this.offset === null ? Infinity : (now - this.offset) / TICK_MS - INTERP_TICKS;
+    this.corr.x *= 0.8;
+    this.corr.y *= 0.8;
+    return {
+      prev: this.prev,
+      alpha: Math.min(1, (now - this.currAt) / (SNAPSHOT_EVERY * TICK_MS)),
+      ghostBombs: this.ghosts,
+      posOf: (p) => {
+        if (p.id !== this.meId) return this.interp(p.id, rt);
+        const q = this.pred;
+        const pp = this.predPrev;
+        if (!q || !pp) return null;
+        return { x: lerp(pp.x, q.x, tickAlpha) + this.corr.x, y: lerp(pp.y, q.y, tickAlpha) + this.corr.y };
+      },
+    };
   }
 
   quit(): void {
@@ -604,12 +683,14 @@ function frame(now: number): void {
     }
     const s = session.curr;
     if (s) {
+      const fv = session.view(now, acc / TICK_MS);
       renderer.draw({
         s,
-        prev: session.prev,
-        alpha: Math.min(1, (now - session.currAt) / TICK_MS),
+        prev: fv.prev,
+        alpha: fv.alpha,
+        posOf: fv.posOf,
+        ghostBombs: fv.ghostBombs,
         meId: session.meId,
-        mePos: session.mePos(),
         wins: session.wins,
         round: session.round,
         controls: controls.view,
