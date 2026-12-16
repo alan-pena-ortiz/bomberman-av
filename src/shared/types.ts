@@ -1,0 +1,86 @@
+import type { CharId } from './characters.ts';
+
+export interface Entrant {
+  id: number;
+  name: string;
+  char: CharId;
+}
+
+export interface Player {
+  id: number;
+  slot: number;
+  name: string;
+  char: CharId;
+  x: number;
+  y: number;
+  facing: number;
+  moving: boolean;
+  alive: boolean;
+  deadAt: number;
+  bombs: number;
+  fire: number;
+  speed: number;
+  kick: boolean;
+  cd: number;
+  invuln: number;
+  shield: number;
+  fly: number;
+  ack: number;
+}
+
+export interface Bomb {
+  id: number;
+  owner: number;
+  x: number;
+  y: number;
+  fuse: number;
+  range: number;
+  passers: number[];
+  slide: number;
+  slideT: number;
+}
+
+export interface Flame {
+  x: number;
+  y: number;
+  t: number;
+  spawn: number;
+}
+
+export interface PowerUp {
+  x: number;
+  y: number;
+  kind: number;
+}
+
+export type GameEvent =
+  | { e: 'boom'; x: number; y: number }
+  | { e: 'place'; x: number; y: number }
+  | { e: 'pick'; id: number; kind: number }
+  | { e: 'die'; id: number }
+  | { e: 'ability'; id: number }
+  | { e: 'kick'; x: number; y: number }
+  | { e: 'shield'; id: number }
+  | { e: 'crush'; x: number; y: number };
+
+export interface GameState {
+  tick: number;
+  grid: number[];
+  players: Player[];
+  bombs: Bomb[];
+  flames: Flame[];
+  powerups: PowerUp[];
+  rng: number;
+  nextId: number;
+  phase: 'play' | 'over';
+  winner: number | null; // id, -1 empate
+  ending: number;
+  sd: number;
+  events: GameEvent[];
+}
+
+export interface Input {
+  dir: number;
+  bomb: boolean;
+  ability: boolean;
+}

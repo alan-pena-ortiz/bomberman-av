@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="CN Bomber">
+  <meta name="theme-color" content="#1b1530">
+  <meta name="format-detection" content="telephone=no">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css?v=__VERSION__">
+  <title>CN Bomber</title>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div id="safe"></div>
+
+  <section id="home" class="screen">
+    <div class="panel">
+      <h1 class="logo"><span>CN</span>BOMBER</h1>
+      <label class="field">Tu nombre
+        <input id="name" maxlength="12" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Jugador">
+      </label>
+      <h2>Elige personaje</h2>
+      <div id="chars" class="chars"></div>
+      <div id="char-info" class="char-info"></div>
+      <div class="actions col">
+        <div class="row">
+          <button id="btn-local" class="btn">🤖 Jugar vs bots</button>
+          <select id="bots" aria-label="Número de bots">
+            <option value="1">1 bot</option>
+            <option value="2">2 bots</option>
+            <option value="3" selected>3 bots</option>
+          </select>
+        </div>
+        <button id="btn-create" class="btn primary">🌐 Crear sala online</button>
+        <div class="row">
+          <input id="code" class="code" placeholder="CÓDIGO" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false">
+          <button id="btn-join" class="btn">Unirse</button>
+        </div>
+      </div>
+      <p id="install-tip" class="tip hidden">📲 Para pantalla completa: toca <b>Compartir</b> en Safari → <b>Agregar a inicio</b>.</p>
+      <p class="tip small">Controles: joystick a la izquierda, 💣 bomba y habilidad a la derecha. En teclado: flechas/WASD, espacio y Shift.</p>
+    </div>
+  </section>
+
+  <section id="lobby" class="screen hidden">
+    <div class="panel">
+      <div class="room-head">
+        <div>Sala <b id="room-code" class="room-code">----</b></div>
+        <button id="btn-share" class="btn small">📤 Invitar</button>
+      </div>
+      <ul id="room-players" class="room-players"></ul>
+      <h2>Tu personaje</h2>
+      <div id="lobby-chars" class="chars"></div>
+      <div id="lobby-char-info" class="char-info"></div>
+      <div class="actions">
+        <button id="btn-addbot" class="btn host-only">+ Bot</button>
+        <button id="btn-rmbot" class="btn host-only">− Bot</button>
+        <button id="btn-start" class="btn primary host-only">▶ Iniciar</button>
+      </div>
+      <p id="wait-host" class="tip">Esperando a que el anfitrión 👑 inicie…</p>
+      <div class="actions"><button id="btn-leave" class="btn ghost">Salir</button></div>
+    </div>
+  </section>
+
+  <div id="ingame" class="hidden">
+    <button id="btn-quit" class="corner" aria-label="Salir">✕</button>
+    <button id="btn-mute" class="corner second" aria-label="Sonido">🔊</button>
+  </div>
+  <div id="overlay" class="hidden"></div>
+  <div id="toast"></div>
+  <script src="game.js?v=__VERSION__"></script>
+</body>
+</html>

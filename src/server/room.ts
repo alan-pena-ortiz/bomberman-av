@@ -1,0 +1,205 @@
+import { TICK_MS, MAX_PLAYERS, WINS_TO_MATCH, NONE } from '../shared/constants.ts';
+import { CHAR_IDS, type CharId } from '../shared/characters.ts';
+import { createGame, step } from '../shared/game.ts';
+import { botInput, createBrain, type Brain } from '../shared/bot.ts';
+import { encodeState, type RoomMember, type ServerMsg } from '../shared/protocol.ts';
+import type { GameState, Input } from '../shared/types.ts';
+
+interface QueuedInput { seq: number; dir: number; bomb: boolean; ability: boolean }
+
+export interface Member {
+  id: number;
+  name: string;
+  char: CharId;
+  bot: boolean;
+  wins: number;
+  send: ((msg: string) => void) | null;
+  queue: QueuedInput[];
+  lastDir: number;
+  ack: number;
+  brain: Brain | null;
+}
+
+const BOT_NAMES = ['Mojo Jojo', 'Rey Helado', 'Aku', 'Él', 'Vilgax', 'Mandark', 'Jasper', 'Darwin?'];
+
+export class Room {
+  code: string;
+  members: Member[] = [];
+  hostId = 0;
+  status: 'lobby' | 'playing' = 'lobby';
+  game: GameState | null = null;
+  round = 0;
+  matchWinner: number | null = null;
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private pending: ReturnType<typeof setTimeout> | null = null;
+  private roundDone = false;
+  private nextBotId = -1;
+  private onEmpty: () => void;
+
+  constructor(code: string, onEmpty: () => void) {
+    this.code = code;
+    this.onEmpty = onEmpty;
+  }
+
+  get humans(): Member[] {
+    return this.members.filter((m) => !m.bot);
+  }
+
+  freeChar(preferred: CharId): CharId {
+    const taken = new Set(this.members.map((m) => m.char));
+    if (!taken.has(preferred)) return preferred;
+    return CHAR_IDS.find((c) => !taken.has(c)) ?? preferred;
+  }
+
+  addHuman(id: number, name: string, char: CharId, send: (msg: string) => void): string | null {
+    if (this.status !== 'lobby') return 'La partida ya empezó. Espera a que termine.';
+    if (this.members.length >= MAX_PLAYERS) {
+      const bot = [...this.members].reverse().find((m) => m.bot);
+      if (!bot) return 'La sala está llena.';
+      this.members.splice(this.members.indexOf(bot), 1);
+    }
+    this.members.push({ id, name, char: this.freeChar(char), bot: false, wins: 0, send, queue: [], lastDir: NONE, ack: 0, brain: null });
+    if (!this.hostId) this.hostId = id;
+    this.broadcastRoom();
+    return null;
+  }
+
+  remove(id: number): void {
+    const m = this.members.find((m) => m.id === id);
+    if (!m) return;
+    this.members.splice(this.members.indexOf(m), 1);
+    const p = this.game?.players.find((p) => p.id === id);
+    if (p && p.alive) { p.alive = false; p.deadAt = this.game!.tick; }
+    if (this.hostId === id) this.hostId = this.humans[0]?.id ?? 0;
+    if (!this.humans.length) {
+      this.stop();
+      this.onEmpty();
+      return;
+    }
+    this.broadcastRoom();
+  }
+
+  setChar(id: number, char: CharId): void {
+    if (this.status !== 'lobby') return;
+    const m = this.members.find((m) => m.id === id);
+    if (!m || this.members.some((o) => o.id !== id && o.char === char)) return;
+    m.char = char;
+    this.broadcastRoom();
+  }
+
+  addBot(by: number): void {
+    if (by !== this.hostId || this.status !== 'lobby' || this.members.length >= MAX_PLAYERS) return;
+    const id = this.nextBotId--;
+    const taken = new Set(this.members.map((m) => m.char));
+    const free = CHAR_IDS.filter((c) => !taken.has(c));
+    const char = free[Math.floor(Math.random() * free.length)] ?? 'finn';
+    const usedNames = new Set(this.members.map((m) => m.name));
+    const name = BOT_NAMES.find((n) => !usedNames.has(n)) ?? 'Bot';
+    this.members.push({ id, name, char, bot: true, wins: 0, send: null, queue: [], lastDir: NONE, ack: 0, brain: createBrain(Math.random() * 1e9) });
+    this.broadcastRoom();
+  }
+
+  removeBot(by: number): void {
+    if (by !== this.hostId || this.status !== 'lobby') return;
+    const bot = [...this.members].reverse().find((m) => m.bot);
+    if (bot) this.members.splice(this.members.indexOf(bot), 1);
+    this.broadcastRoom();
+  }
+
+  start(by: number): void {
+    if (by !== this.hostId || this.status !== 'lobby' || this.members.length < 2) return;
+    for (const m of this.members) m.wins = 0;
+    this.matchWinner = null;
+    this.round = 0;
+    this.status = 'playing';
+    this.broadcastRoom();
+    this.startRound();
+  }
+
+  input(id: number, seq: number, dir: number, bomb: boolean, ability: boolean): void {
+    const m = this.members.find((m) => m.id === id);
+    if (!m || m.bot) return;
+    m.queue.push({ seq, dir, bomb, ability });
+    // Si el cliente va adelantado, descartamos entradas viejas sin perder bombas ni habilidades.
+    while (m.queue.length > 4) {
+      const old = m.queue.shift()!;
+      m.queue[0].bomb ||= old.bomb;
+      m.queue[0].ability ||= old.ability;
+    }
+  }
+
+  private startRound(): void {
+    this.round++;
+    this.roundDone = false;
+    for (const m of this.members) { m.queue = []; m.lastDir = NONE; m.ack = 0; }
+    this.game = createGame(this.members.map((m) => ({ id: m.id, name: m.name, char: m.char })), (Math.random() * 2 ** 31) | 0);
+    this.broadcast({ t: 'round', round: this.round });
+    this.timer = setInterval(() => this.tick(), TICK_MS);
+  }
+
+  private tick(): void {
+    const g = this.game;
+    if (!g) return;
+    const inputs: Record<number, Input> = {};
+    for (const m of this.members) {
+      const p = g.players.find((p) => p.id === m.id);
+      if (!p) continue;
+      if (m.bot) { inputs[m.id] = botInput(g, p, m.brain!); continue; }
+      const next = m.queue.shift();
+      if (next) {
+        m.lastDir = next.dir;
+        m.ack = next.seq;
+        inputs[m.id] = { dir: next.dir, bomb: next.bomb, ability: next.ability };
+      } else inputs[m.id] = { dir: m.lastDir, bomb: false, ability: false };
+    }
+    step(g, inputs);
+    for (const p of g.players) p.ack = this.members.find((m) => m.id === p.id)?.ack ?? 0;
+    this.broadcast({ t: 'state', s: encodeState(g) });
+
+    if (g.phase === 'over' && !this.roundDone) {
+      this.roundDone = true;
+      this.stopTimer();
+      const winner = g.winner ?? -1;
+      const wm = this.members.find((m) => m.id === winner);
+      if (wm) wm.wins++;
+      const match = !!wm && wm.wins >= WINS_TO_MATCH;
+      const wins: Record<number, number> = {};
+      for (const m of this.members) wins[m.id] = m.wins;
+      this.broadcast({ t: 'roundOver', winner, wins, match });
+      this.pending = setTimeout(() => {
+        this.pending = null;
+        if (!this.humans.length) return;
+        if (match || this.members.length < 2) {
+          this.status = 'lobby';
+          this.matchWinner = match ? winner : null;
+          this.game = null;
+          this.broadcastRoom();
+        } else this.startRound();
+      }, match ? 4500 : 3000);
+    }
+  }
+
+  private stopTimer(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  stop(): void {
+    this.stopTimer();
+    if (this.pending) clearTimeout(this.pending);
+    this.pending = null;
+  }
+
+  members_(): RoomMember[] {
+    return this.members.map((m) => ({ id: m.id, name: m.name, char: m.char, bot: m.bot, host: m.id === this.hostId, wins: m.wins }));
+  }
+
+  broadcastRoom(): void {
+    this.broadcast({ t: 'room', code: this.code, status: this.status, members: this.members_(), matchWinner: this.matchWinner });
+  }
+
+  broadcast(msg: ServerMsg): void {
+    const data = JSON.stringify(msg);
+    for (const m of this.members) m.send?.(data);
+  }
+}
