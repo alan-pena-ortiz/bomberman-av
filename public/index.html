@@ -22,11 +22,15 @@
   <section id="home" class="screen">
     <div class="panel">
       <h1 class="logo"><span>CN</span>BOMBER</h1>
+      <div class="cols">
+      <div class="col-a">
       <label class="field">Tu nombre
         <input id="name" maxlength="12" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Jugador">
       </label>
       <h2>Elige personaje</h2>
       <div id="chars" class="chars"></div>
+      </div>
+      <div class="col-b">
       <div id="char-info" class="char-info"></div>
       <div class="actions col">
         <div class="row">
@@ -45,16 +49,22 @@
       </div>
       <p id="install-tip" class="tip hidden">📲 Para pantalla completa: toca <b>Compartir</b> en Safari → <b>Agregar a inicio</b>.</p>
       <p class="tip small">Controles: joystick a la izquierda, 💣 bomba y habilidad a la derecha. En teclado: flechas/WASD, espacio y Shift.</p>
+      </div>
+      </div>
     </div>
   </section>
 
   <section id="lobby" class="screen hidden">
     <div class="panel">
+      <div class="cols">
+      <div class="col-a">
       <div class="room-head">
         <div>Sala <b id="room-code" class="room-code">----</b></div>
         <button id="btn-share" class="btn small">📤 Invitar</button>
       </div>
       <ul id="room-players" class="room-players"></ul>
+      </div>
+      <div class="col-b">
       <h2>Tu personaje</h2>
       <div id="lobby-chars" class="chars"></div>
       <div id="lobby-char-info" class="char-info"></div>
@@ -65,6 +75,8 @@
       </div>
       <p id="wait-host" class="tip">Esperando a que el anfitrión 👑 inicie…</p>
       <div class="actions"><button id="btn-leave" class="btn ghost">Salir</button></div>
+      </div>
+      </div>
     </div>
   </section>
 

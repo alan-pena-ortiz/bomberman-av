@@ -82,10 +82,28 @@ body.playing #ingame .corner { opacity: 0.85; }
   max-width: 90vw; text-align: center; transition: transform 0.25s; z-index: 20; }
 #toast.show { transform: translate(-50%, 0); }
 
+/* Horizontal en teléfono: dos columnas para que todo quepa sin desplazarse. */
 @media (max-height: 500px) and (orientation: landscape) {
-  .panel { max-width: 760px; }
-  .chars { max-height: 38vh; }
-  .logo { font-size: 32px; }
+  .screen { padding-top: calc(env(safe-area-inset-top) + 8px); padding-bottom: calc(env(safe-area-inset-bottom) + 8px); }
+  .panel { max-width: 920px; height: 100%; margin: 0 auto; display: flex; flex-direction: column; padding: 10px 14px; }
+  .logo { font-size: 24px; margin: 0 0 6px; flex: none; }
+  .cols { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.2fr 1fr; gap: 14px; }
+  .col-a, .col-b { min-height: 0; display: flex; flex-direction: column; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  .chars { max-height: none; flex: 1; min-height: 0; grid-template-columns: repeat(auto-fill, minmax(58px, 1fr));
+    grid-auto-rows: max-content; align-content: start; }
+  h2 { margin: 8px 0 6px; font-size: 13px; }
+  .field input { padding: 7px 10px; font-size: 16px; }
+  .char-info { margin-top: 0; font-size: 13px; }
+  .actions { margin-top: 10px; gap: 8px; }
+  .btn { padding: 9px 14px; font-size: 16px; }
+  input, select { padding: 7px 10px; font-size: 16px; }
+  .tip { font-size: 12px; margin-top: 8px; }
+  .tip.small { display: none; }
+  .room-players { grid-template-columns: 1fr; }
+  #lobby .col-b .chars { flex: 1; min-height: 150px; }
+  .room-players li { min-height: 42px; padding: 4px 8px; }
+  .room-players { margin-top: 8px; gap: 6px; }
+}
 }
 .score li b i { font-style: normal; }
 .score li b i.off { color: rgba(255, 255, 255, 0.22); }
