@@ -1,11 +1,12 @@
 import { TICK_MS, WINS_TO_MATCH, MAX_PLAYERS, SNAPSHOT_EVERY, sec } from '../shared/constants.ts';
 import { CHARACTERS, CHAR_IDS, getChar, isCharId, type CharId } from '../shared/characters.ts';
-import { createGame, step, movePlayer, NO_INPUT } from '../shared/game.ts';
+import { createGame, step, movePlayer, NO_INPUT, GIFT_KINDS, GIFTS_PER_ROUND, canGift } from '../shared/game.ts';
+import { ITEM_NAMES, PU_HEART } from '../shared/constants.ts';
 import { randomMap } from '../shared/maps.ts';
 import { startEvent, EVENT_KINDS } from '../shared/events.ts';
 import type { MapEventKind } from '../shared/types.ts';
 const DEBUG_EVENTS = (new URLSearchParams(location.search).get('ev') ?? '').split(',').filter((k): k is MapEventKind => (EVENT_KINDS as string[]).includes(k));
-import { botInput, createBrain, type Brain } from '../shared/bot.ts';
+import { botInput, createBrain, BOT_LEVELS, DEFAULT_BOT_LEVEL, type Brain } from '../shared/bot.ts';
 import { decodeState, type RoomMember, type ServerMsg, type WireState } from '../shared/protocol.ts';
 import type { Entrant, GameEvent, GameState, Input, Player } from '../shared/types.ts';
 import { Renderer } from './render.ts';
@@ -154,6 +155,8 @@ function playEvents(events: GameEvent[]): void {
       case 'respawn': sfx.respawn(); break;
       case 'event': sfx.alarm(); break;
       case 'warp': sfx.warp(); break;
+      case 'gift': onGift(e); break;
+      case 'curse': sfx.die(); break;
       case 'evhit':
         if (e.kind === 'storm') sfx.zap();
         else if (e.kind === 'swap') sfx.warp();
@@ -205,7 +208,9 @@ class LocalSession implements Session {
 
   private lastMap: { theme: number; layout: number } | null = null;
   private dbgIdx = 0;
-  constructor(name: string, char: CharId, bots: number) {
+  private level: number;
+  constructor(name: string, char: CharId, bots: number, level = DEFAULT_BOT_LEVEL) {
+    this.level = level;
     this.entrants = [{ id: 1, name, char }];
     const free = CHAR_IDS.filter((c) => c !== char).sort(() => Math.random() - 0.5);
     const names = [...BOT_NAMES].sort(() => Math.random() - 0.5);
@@ -223,7 +228,7 @@ class LocalSession implements Session {
     this.curr = createGame(this.entrants, (Math.random() * 2 ** 31) | 0, { theme: fix('theme', this.lastMap.theme), layout: fix('layout', this.lastMap.layout) });
     this.prev = null;
     this.brains.clear();
-    for (const e of this.entrants.slice(1)) this.brains.set(e.id, createBrain((Math.random() * 1e9) | 0));
+    for (const e of this.entrants.slice(1)) this.brains.set(e.id, createBrain((Math.random() * 1e9) | 0, this.level));
     hideOverlay();
   }
 
@@ -591,6 +596,10 @@ function renderLobby(): void {
   $<HTMLButtonElement>('btn-start').disabled = room.members.length < 2;
   $<HTMLButtonElement>('btn-addbot').disabled = room.members.length >= MAX_PLAYERS;
   $<HTMLButtonElement>('btn-rmbot').disabled = !room.members.some((m) => m.bot);
+  const lvl = room.botLevel ?? DEFAULT_BOT_LEVEL;
+  $<HTMLSelectElement>('lobby-botlevel').value = String(lvl);
+  const hasBots = room.members.some((m) => m.bot);
+  $('bot-level-info').textContent = hasBots || isHost ? `🤖 Dificultad de los bots: ${BOT_LEVELS[lvl]}` : '';
 }
 
 function enterGame(s: Session): void {
@@ -696,9 +705,14 @@ $('btn-local').onclick = () => {
   sfx.unlock();
   sfx.click();
   const bots = Number($<HTMLSelectElement>('bots').value) || 3;
-  enterGame(new LocalSession(myName(), myChar, bots));
+  const level = Number($<HTMLSelectElement>('botlevel').value);
+  enterGame(new LocalSession(myName(), myChar, bots, Number.isFinite(level) ? level : DEFAULT_BOT_LEVEL));
 };
-$('btn-create').onclick = () => online(() => net.send({ t: 'create', name: myName(), char: myChar }));
+$('btn-create').onclick = () =>
+  online(() => {
+    net.send({ t: 'create', name: myName(), char: myChar });
+    net.send({ t: 'botLevel', level: Number(botLevelSel.value) }); // la dificultad que tenías elegida
+  });
 $('btn-join').onclick = () => {
   const code = codeInput.value.trim();
   if (code.length !== 4) {
@@ -711,6 +725,15 @@ $('btn-join').onclick = () => {
 codeInput.addEventListener('keydown', (e) => e.key === 'Enter' && $('btn-join').click());
 $('btn-addbot').onclick = () => net.send({ t: 'addBot' });
 $('btn-rmbot').onclick = () => net.send({ t: 'removeBot' });
+const botLevelSel = $<HTMLSelectElement>('botlevel');
+botLevelSel.value = localStorage.getItem('botLevel') ?? String(DEFAULT_BOT_LEVEL);
+botLevelSel.onchange = () => localStorage.setItem('botLevel', botLevelSel.value);
+$<HTMLSelectElement>('lobby-botlevel').onchange = (e) => {
+  const v = (e.target as HTMLSelectElement).value;
+  localStorage.setItem('botLevel', v);
+  botLevelSel.value = v;
+  net.send({ t: 'botLevel', level: Number(v) });
+};
 $('btn-start').onclick = () => {
   sfx.unlock();
   net.send({ t: 'start' });
@@ -768,6 +791,64 @@ if (new URLSearchParams(location.search).has('debug')) {
     el.textContent = `ping ${netStats.ping} ms · búfer ${netStats.buffer} ms · huecos ${netStats.underruns} · correc ${netStats.corrections} · fps ${fps}`;
   }, 1000);
 }
+// ---------------------------------------------------------------- regalos de los eliminados
+
+let giftTo = 0;
+let giftKey = '';
+function onGift(e: Extract<GameEvent, { e: 'gift' }>): void {
+  sfx.pick();
+  const name = (id: number) => room?.members.find((m) => m.id === id)?.name ?? '¿?';
+  const what = ITEM_NAMES[e.kind] ?? 'algo';
+  if (e.to === myId) toast(`🎁 ${name(e.from)} te regaló ${what}`);
+  else toast(`🎁 ${name(e.from)} le regaló ${what} a ${name(e.to)}`);
+}
+
+function updateGift(s: GameState | null): void {
+  const panel = $('gift');
+  const me = s?.players.find((p) => p.id === myId);
+  const humans = new Set(room?.members.filter((m) => !m.bot).map((m) => m.id) ?? []);
+  const targets = s && me && !me.alive && me.lives <= 0 ? s.players.filter((p) => p.alive && p.id !== myId && humans.has(p.id)) : [];
+  const show = !!s && !!me && session instanceof OnlineSession && s.phase === 'play' && targets.length > 0 && me.gifts < GIFTS_PER_ROUND;
+  if (!show) {
+    if (giftKey !== 'off') { panel.classList.add('hidden'); document.body.classList.remove('gifting'); giftKey = 'off'; }
+    return;
+  }
+  if (!targets.some((p) => p.id === giftTo)) giftTo = targets[0].id;
+  const ready = canGift(s!, me!);
+  const wait = Math.ceil(Math.max(0, me!.giftAt - s!.tick) / sec(1));
+  const key = [targets.map((p) => p.id).join(','), giftTo, me!.gifts, ready, wait, me!.gaveHeart].join('|');
+  if (key === giftKey) return;
+  giftKey = key;
+  panel.classList.remove('hidden');
+  document.body.classList.add('gifting');
+  const left = GIFTS_PER_ROUND - me!.gifts;
+  const who = targets.length === 1 ? targets[0].name : 'un amigo';
+  $('gift-msg').textContent = ready ? `Regálale algo a ${who} (${left})` : `Siguiente regalo en ${wait} s (${left})`;
+  const to = $('gift-to');
+  to.innerHTML = '';
+  to.classList.toggle('hidden', targets.length < 2);
+  for (const p of targets) {
+    const b = document.createElement('button');
+    b.textContent = p.name;
+    b.className = p.id === giftTo ? 'sel' : '';
+    b.onclick = () => { giftTo = p.id; giftKey = ''; sfx.click(); };
+    to.append(b);
+  }
+  const kinds = $('gift-kinds');
+  kinds.innerHTML = '';
+  for (const k of GIFT_KINDS) {
+    const b = document.createElement('button');
+    b.textContent = ITEM_NAMES[k].replace('+1 ', '+').replace('+velocidad', 'veloz').replace('Habilidad lista', 'Poder');
+    b.disabled = !ready || (k === PU_HEART && me!.gaveHeart);
+    b.onclick = () => {
+      net.send({ t: 'gift', to: giftTo, kind: k });
+      giftKey = '';
+      b.disabled = true;
+    };
+    kinds.append(b);
+  }
+}
+
 function frame(now: number): void {
   requestAnimationFrame(frame);
   const dt = now - last;
@@ -779,6 +860,7 @@ function frame(now: number): void {
       session.update(controls.sample());
     }
     const s = session.curr;
+    updateGift(s);
     if (s) {
       const fv = session.view(now, acc / TICK_MS);
       renderer.draw({
@@ -796,6 +878,7 @@ function frame(now: number): void {
       return;
     }
   }
+  updateGift(null);
   renderer.backdrop(now);
 }
 requestAnimationFrame(frame);
@@ -831,7 +914,7 @@ try {
   const saved = JSON.parse(localStorage.getItem(SAVE_KEY) ?? 'null') as { token: string; code: string; t: number } | null;
   if (saved && Date.now() - saved.t < RESUME_WINDOW_MS) {
     myToken = saved.token;
-    room = { t: 'room', code: saved.code, status: 'lobby', members: [], matchWinner: null };
+    room = { t: 'room', code: saved.code, status: 'lobby', members: [], matchWinner: null, botLevel: DEFAULT_BOT_LEVEL };
     void reconnect();
   } else clearSaved();
 } catch {

@@ -65,6 +65,16 @@ input, select { font: 700 18px system-ui, sans-serif; border: 3px solid var(--in
 #ingame .corner.second { right: calc(env(safe-area-inset-right) + 54px); }
 body.playing #ingame .corner { opacity: 0.85; }
 
+#gift { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 12px); transform: translateX(-50%); z-index: 6;
+  background: rgba(255,255,255,0.94); border: 3px solid var(--ink); border-radius: 14px; padding: 8px 10px; color: var(--ink);
+  max-width: min(94vw, 520px); text-align: center; box-shadow: 0 4px 0 var(--ink); }
+.gift-title { font: 900 14px system-ui; margin-bottom: 6px; }
+.gift-row { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 4px; }
+.gift-row button { font: 800 12px system-ui; padding: 5px 7px; border-radius: 10px; border: 2px solid var(--ink); background: #fff; color: var(--ink); }
+.gift-row button.sel { background: #ffe14d; }
+.gift-row button:disabled { opacity: 0.4; }
+@media (max-height: 500px) and (orientation: landscape) { #gift { bottom: calc(env(safe-area-inset-bottom) + 6px); padding: 5px 8px; } .gift-row button { padding: 4px 7px; font-size: 12px; } }
+
 #overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(10, 6, 24, 0.55);
   z-index: 10; padding: 16px; }
 .ov-box { background: var(--panel); border: 3px solid var(--ink); border-radius: 18px; padding: 16px 20px; min-width: 260px;
@@ -82,6 +92,7 @@ body.playing #ingame .corner { opacity: 0.85; }
   background: #fff; color: var(--ink); font-weight: 700; padding: 10px 16px; border-radius: 12px; border: 3px solid var(--ink);
   max-width: 90vw; text-align: center; transition: transform 0.25s; z-index: 20; }
 #toast.show { transform: translate(-50%, 0); }
+body.gifting #toast { bottom: calc(env(safe-area-inset-bottom) + 120px); }
 
 /* Horizontal en teléfono: dos columnas para que todo quepa sin desplazarse. */
 @media (max-height: 500px) and (orientation: landscape) {

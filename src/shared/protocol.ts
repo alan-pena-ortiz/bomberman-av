@@ -17,6 +17,8 @@ export type ClientMsg =
   | { t: 'char'; char: CharId }
   | { t: 'addBot' }
   | { t: 'removeBot' }
+  | { t: 'botLevel'; level: number }
+  | { t: 'gift'; to: number; kind: number }
   | { t: 'start' }
   | { t: 'leave' }
   | { t: 'resume'; token: string }
@@ -25,7 +27,7 @@ export type ClientMsg =
 export type ServerMsg =
   | { t: 'welcome'; you: number; token: string }
   | { t: 'resumeFailed' }
-  | { t: 'room'; code: string; status: 'lobby' | 'playing'; members: RoomMember[]; matchWinner: number | null }
+  | { t: 'room'; code: string; status: 'lobby' | 'playing'; members: RoomMember[]; matchWinner: number | null; botLevel: number }
   | { t: 'round'; round: number }
   | { t: 'state'; s: WireState }
   | { t: 'roundOver'; winner: number; wins: Record<number, number>; match: boolean }

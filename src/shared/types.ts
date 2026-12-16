@@ -32,6 +32,12 @@ export interface Player {
   respawnAt: number; // tick en que reaparece (-1 = no reaparece)
   ack: number;
   port: number; // portal por el que acaba de salir (-1 = ninguno)
+  pierce: boolean; // sus explosiones atraviesan bloques
+  curse: number; // maldición activa (CURSE_*)
+  curseT: number; // ticks que le quedan a la maldición
+  gifts: number; // regalos que ya hizo estando eliminado
+  giftAt: number; // tick desde el que puede volver a regalar
+  gaveHeart: boolean;
 }
 
 export interface Bomb {
@@ -44,6 +50,8 @@ export interface Bomb {
   passers: number[];
   slide: number;
   slideT: number;
+  pierce?: boolean; // atraviesa bloques
+  diag?: boolean; // explota en X
 }
 
 export interface Flame {
@@ -71,13 +79,22 @@ export type GameEvent =
   | { e: 'crush'; x: number; y: number }
   | { e: 'event'; kind: MapEventKind }
   | { e: 'evhit'; kind: MapEventKind }
-  | { e: 'warp'; id: number };
+  | { e: 'warp'; id: number }
+  | { e: 'gift'; from: number; to: number; kind: number }
+  | { e: 'curse'; id: number; curse: number };
 
 /** Eventos sorpresa a media ronda. */
 export type MapEventKind =
   | 'meteor' | 'rain' | 'quake' | 'fog' | 'giant' | 'turbo' | 'slowmo' | 'grow' | 'bombrain' | 'swap'
   | 'treasure' | 'ghost' | 'invert' | 'storm' | 'allkick' | 'shortfuse' | 'wind' | 'bigbomb' | 'heart'
-  | 'blessing' | 'portals' | 'rink' | 'jackpot' | 'freeze' | 'double';
+  | 'blessing' | 'portals' | 'rink' | 'jackpot' | 'freeze' | 'double'
+  // --- 50 más
+  | 'demolition' | 'mirror' | 'flip' | 'detonate' | 'longfuse' | 'pierce' | 'xblast' | 'tinyfire' | 'maxfire'
+  | 'bombfree' | 'truce' | 'shieldall' | 'invis' | 'cdreset' | 'hyper' | 'noabil' | 'roulette' | 'teleport'
+  | 'magnet' | 'scatter' | 'tempwalls' | 'pillarfall' | 'lavariver' | 'firecross' | 'sniper' | 'boulder'
+  | 'carpet' | 'minefield' | 'skulls' | 'stars' | 'blackout' | 'spotlight' | 'tilt' | 'dupe' | 'paralysis'
+  | 'powerswap' | 'leveler' | 'revive' | 'bombgift' | 'trap' | 'blockbombs' | 'floorlava' | 'tornado'
+  | 'pinata' | 'oddrain' | 'raceway' | 'swamp' | 'jungle' | 'fireworks' | 'rollbombs';
 export interface MapEvent {
   kind: MapEventKind;
   at: number; // tick en que empezó
@@ -117,6 +134,8 @@ export interface GameState {
   floor: number[];
   /** Portales en parejas: [a0, b0, a1, b1, ...]. */
   portals: number[];
+  /** Casillas de salida de cada jugador (según la forma del mapa). */
+  spawns: [number, number][];
 }
 
 export interface Input {

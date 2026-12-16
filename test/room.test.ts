@@ -15,6 +15,7 @@ test('las entradas atrasadas o en ráfaga se aplican todas, sin adivinar', () =>
   const r = room as unknown as { tick(): void; game: { players: { id: number; x: number }[] } };
   const me = () => r.game.players.find((p) => p.id === 1)!;
   const x0 = me().x;
+  const start = structuredClone(r.game); // el mapa es al azar: la referencia usa el mismo
   // 5 ticks sin datos: el jugador no se mueve (no se adivina la dirección)
   for (let i = 0; i < 5; i++) r.tick();
   assert.equal(me().x, x0);
@@ -28,7 +29,7 @@ test('las entradas atrasadas o en ráfaga se aplican todas, sin adivinar', () =>
   ref.start(1);
   ref.stop();
   const rr = ref as unknown as typeof r;
-  rr.game.players.find((p) => p.id === 1)!.x = x0;
+  rr.game = structuredClone(start);
   for (let s = 1; s <= 12; s++) { ref.input(1, s, RIGHT, false, false); rr.tick(); }
   assert.ok(Math.abs(me().x - rr.game.players.find((p) => p.id === 1)!.x) < 1e-9, `${me().x} vs ref`);
   assert.ok(me().x > x0, 'se movió');

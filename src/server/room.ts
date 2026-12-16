@@ -1,9 +1,9 @@
 import { TICK_MS, MAX_PLAYERS, WINS_TO_MATCH, NONE, SNAPSHOT_EVERY } from '../shared/constants.ts';
 import { CHAR_IDS, type CharId } from '../shared/characters.ts';
-import { createGame, movePlayer, step } from '../shared/game.ts';
+import { createGame, giveGift, movePlayer, step } from '../shared/game.ts';
 import { randomMap } from '../shared/maps.ts';
 import { effDir } from '../shared/events.ts';
-import { botInput, createBrain, type Brain } from '../shared/bot.ts';
+import { botInput, createBrain, DEFAULT_BOT_LEVEL, type Brain } from '../shared/bot.ts';
 import { encodeState, type RoomMember, type ServerMsg } from '../shared/protocol.ts';
 import type { GameEvent, GameState, Input } from '../shared/types.ts';
 
@@ -52,6 +52,7 @@ export class Room {
   private pending: ReturnType<typeof setTimeout> | null = null;
   private roundDone = false;
   private nextBotId = -1;
+  botLevel = DEFAULT_BOT_LEVEL;
   private onEmpty: () => void;
 
   constructor(code: string, onEmpty: () => void) {
@@ -140,7 +141,7 @@ export class Room {
     const char = free[Math.floor(Math.random() * free.length)] ?? 'finn';
     const usedNames = new Set(this.members.map((m) => m.name));
     const name = BOT_NAMES.find((n) => !usedNames.has(n)) ?? 'Bot';
-    this.members.push({ id, name, char, bot: true, wins: 0, send: null, queue: [], lastDir: NONE, ack: 0, brain: createBrain(Math.random() * 1e9), online: true });
+    this.members.push({ id, name, char, bot: true, wins: 0, send: null, queue: [], lastDir: NONE, ack: 0, brain: createBrain(Math.random() * 1e9, this.botLevel), online: true });
     this.broadcastRoom();
   }
 
@@ -149,6 +150,20 @@ export class Room {
     const bot = [...this.members].reverse().find((m) => m.bot);
     if (bot) this.members.splice(this.members.indexOf(bot), 1);
     this.broadcastRoom();
+  }
+
+  setBotLevel(by: number, level: number): void {
+    if (by !== this.hostId || this.status !== 'lobby' || !Number.isInteger(level) || level < 0 || level > 3) return;
+    this.botLevel = level;
+    this.broadcastRoom();
+  }
+
+  gift(by: number, to: number, kind: number): void {
+    const g = this.game;
+    if (!g || this.status !== 'playing') return;
+    const target = this.members.find((m) => m.id === to);
+    if (!target || target.bot || !Number.isInteger(kind)) return; // solo a personas
+    if (giveGift(g, by, to, kind)) this.events.push({ e: 'gift', from: by, to, kind });
   }
 
   start(by: number): void {
@@ -178,6 +193,7 @@ export class Room {
     this.roundDone = false;
     for (const m of this.members) { m.queue = []; m.lastDir = NONE; m.ack = 0; }
     this.lastMap = randomMap(this.lastMap);
+    for (const m of this.members) if (m.bot) m.brain = createBrain(Math.random() * 1e9, this.botLevel);
     this.game = createGame(this.members.map((m) => ({ id: m.id, name: m.name, char: m.char })), (Math.random() * 2 ** 31) | 0, this.lastMap);
     this.broadcast({ t: 'round', round: this.round });
     this.events = [];
@@ -207,7 +223,7 @@ export class Room {
       if (next && m.queue.length > TARGET_QUEUE && !next.bomb && !next.ability) {
         // ponerse al día: esta entrada se aplica ya y en el tick se usa la siguiente
         if (p.alive && p.stun === 0 && next.dir !== NONE) {
-          p.facing = effDir(g, next.dir);
+          p.facing = effDir(g, next.dir, p);
           movePlayer(g, p, next.dir, true);
         }
         m.ack = next.seq;
@@ -269,7 +285,7 @@ export class Room {
   }
 
   broadcastRoom(): void {
-    this.broadcast({ t: 'room', code: this.code, status: this.status, members: this.members_(), matchWinner: this.matchWinner });
+    this.broadcast({ t: 'room', code: this.code, status: this.status, members: this.members_(), matchWinner: this.matchWinner, botLevel: this.botLevel });
   }
 
   broadcast(msg: ServerMsg): void {

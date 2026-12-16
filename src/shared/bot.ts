@@ -1,4 +1,4 @@
-import { W, H, sec, QUICK_FUSE_TICKS, FUSE_TICKS, FLAME_TICKS, T_EMPTY, T_WALL, T_BLOCK, NONE, UP, DOWN, LEFT, RIGHT, DX, DY, SUDDEN_DEATH_TICK } from './constants.ts';
+import { BAD_ITEMS, W, H, sec, QUICK_FUSE_TICKS, FUSE_TICKS, FLAME_TICKS, T_EMPTY, T_WALL, T_BLOCK, NONE, UP, DOWN, LEFT, RIGHT, DX, DY, SUDDEN_DEATH_TICK } from './constants.ts';
 import type { Bomb, GameState, Input, Player } from './types.ts';
 import { rand, tileAt, bombAt, SPIRAL, blastTiles, speedOf, moveSpeed } from './game.ts';
 import { effDir, evOn, eventDanger, fuseFor } from './events.ts';
@@ -21,13 +21,32 @@ export interface Brain {
   apartUntil: number; // tick hasta el que intenta separarse de otro jugador
   lastTick: number;
   salt: number; // gustos propios: preferencia fija por cada casilla
+  level: number; // 0 fácil, 1 medio, 2 difícil, 3 experto
+  holdDir: number; // dirección que mantiene mientras "piensa" (niveles bajos)
+  nextThink: number;
+  noticeAt: number; // tick en que "se da cuenta" del peligro (reflejos)
+  bombAt: number; // tick de su última bomba
 }
 
-export function createBrain(seed: number): Brain {
-  const b: Brain = { rng: seed | 0, aggression: 0, greed: 1, goal: -1, goalUntil: 0, apartUntil: 0, lastTick: 0, salt: 0 };
+export const BOT_LEVELS = ['Fácil', 'Medio', 'Difícil', 'Experto'];
+export const DEFAULT_BOT_LEVEL = 1;
+// por nivel: cada cuántos ticks replantea, multiplicador de agresividad, prob. de habilidad, prob. de ir a cazar
+const THINK_EVERY = [12, 5, 1, 1];
+const AGGR = [0.45, 0.75, 1, 1.3];
+const ABIL = [0.012, 0.03, 0.05, 0.16];
+const HUNT = [0.15, 0.35, 0.5, 0.85];
+const GREED = [0.6, 0.85, 1, 1.25];
+const REFLEX = [24, 10, 0, 0]; // ticks que tarda en reaccionar a un peligro que no causó
+const HUNT_SCORE = [40, 58, 70, 88]; // ganas de ponerse donde su bomba alcanza a un rival
+
+export function createBrain(seed: number, level = DEFAULT_BOT_LEVEL): Brain {
+  level = Math.max(0, Math.min(3, level | 0));
+  const b: Brain = { rng: seed | 0, aggression: 0, greed: 1, goal: -1, goalUntil: 0, apartUntil: 0, lastTick: 0, salt: 0, level, holdDir: NONE, nextThink: 0, noticeAt: -1, bombAt: -99 };
   b.salt = Math.floor(rand(b) * 2 ** 31);
   b.aggression = 0.4 + rand(b) * 0.45;
   b.greed = 0.7 + rand(b) * 0.6;
+  b.aggression = Math.min(1, b.aggression * AGGR[level]);
+  b.greed *= GREED[level];
   return b;
 }
 
@@ -71,11 +90,10 @@ export function computeDanger(s: GameState, extra?: Bomb): Danger {
     }
   }
   // Rayos anunciados (tormenta).
-  const ed = eventDanger(s);
-  if (ed) {
+  for (const ed of eventDanger(s)) {
     for (const t of ed.tiles) {
       start[t] = Math.min(start[t], ed.at);
-      end[t] = Math.max(end[t], ed.at + FLAME_TICKS);
+      end[t] = Math.max(end[t], ed.end);
     }
   }
   for (const f of s.flames) {
@@ -104,6 +122,8 @@ interface Reach {
 function bfs(s: GameState, p: Player, dg: Danger, avoidAllDanger: boolean, origin: number): Reach {
   const dist = new Array(W * H).fill(-1);
   const first = new Array(W * H).fill(-1);
+  // minas y calaveras: no pisarlas
+  const bad = new Set(s.powerups.filter((pu) => BAD_ITEMS.includes(pu.kind)).map((pu) => pu.y * W + pu.x));
   const tpt = 1 / Math.max(moveSpeed(s, p), speedOf(p) * 0.6);
   dist[origin] = 0;
   first[origin] = origin;
@@ -116,7 +136,7 @@ function bfs(s: GameState, p: Player, dg: Danger, avoidAllDanger: boolean, origi
       const nx = cx + DX[d];
       const ny = cy + DY[d];
       const n = ny * W + nx;
-      if (dist[n] >= 0 || tileAt(s, nx, ny) !== T_EMPTY || bombAt(s, nx, ny)) continue;
+      if (dist[n] >= 0 || tileAt(s, nx, ny) !== T_EMPTY || bombAt(s, nx, ny) || bad.has(n)) continue;
       const arrival = (dist[c] + 1) * tpt + sec(0.1);
       if (avoidAllDanger ? !isSafe(dg, n) : unsafeAt(dg, n, arrival)) continue;
       dist[n] = dist[c] + 1;
@@ -165,14 +185,14 @@ function dirToward(p: Player, tile: number): number {
 export function botInput(s: GameState, p: Player, brain: Brain): Input {
   const out = think(s, p, brain);
   // con los controles al revés el bot compensa
-  if (out.dir !== NONE && evOn(s, 'invert')) out.dir = effDir(s, out.dir);
+  if (out.dir !== NONE) out.dir = effDir(s, out.dir, p);
   return out;
 }
 
 function think(s: GameState, p: Player, brain: Brain): Input {
   const out: Input = { dir: NONE, bomb: false, ability: false };
   if (!p.alive || s.phase !== 'play') return out;
-  if (s.tick < brain.lastTick) { brain.goal = -1; brain.goalUntil = 0; brain.apartUntil = 0; } // ronda nueva
+  if (s.tick < brain.lastTick) { brain.goal = -1; brain.goalUntil = 0; brain.apartUntil = 0; brain.nextThink = 0; brain.holdDir = NONE; brain.noticeAt = -1; brain.bombAt = -99; } // ronda nueva
   brain.lastTick = s.tick;
   const cx = Math.round(p.x);
   const cy = Math.round(p.y);
@@ -201,8 +221,13 @@ function think(s: GameState, p: Player, brain: Brain): Input {
       return side === 0 && along > 0 && along <= range;
     });
 
-  // 1) Huir si la casilla actual va a explotar.
-  if (!isSafe(dg, here)) {
+  // 1) Huir si la casilla actual va a explotar (los niveles bajos tardan un poco en darse cuenta).
+  let alarm = !isSafe(dg, here);
+  if (alarm && REFLEX[brain.level] && s.tick - brain.bombAt > 3) {
+    if (brain.noticeAt < 0) brain.noticeAt = s.tick + REFLEX[brain.level];
+    if (s.tick < brain.noticeAt) alarm = false;
+  } else if (!alarm) brain.noticeAt = -1;
+  if (alarm) {
     const r = bfs(s, p, dg, false, here);
     let best = -1;
     let bestCost = Infinity;
@@ -237,11 +262,32 @@ function think(s: GameState, p: Player, brain: Brain): Input {
     return out;
   }
 
+  // Los niveles bajos piensan más despacio: siguen con lo que hacían mientras no haya peligro delante.
+  if (s.tick < brain.nextThink) {
+    const d = brain.holdDir;
+    const nt = d === NONE ? here : (cy + DY[d]) * W + cx + DX[d];
+    if (d === NONE || (isSafe(dg, nt) && tileAt(s, cx + DX[d], cy + DY[d]) === T_EMPTY && !bombAt(s, cx + DX[d], cy + DY[d]))) {
+      out.dir = d;
+      return out;
+    }
+  }
+  const decided = decide(s, p, brain, out, dg, cx, cy, here, enemies, crowd, stacked, f, inLine, dist);
+  brain.holdDir = decided.dir;
+  brain.nextThink = s.tick + THINK_EVERY[brain.level];
+  return decided;
+}
+
+function decide(
+  s: GameState, p: Player, brain: Brain, out: Input, dg: Danger, cx: number, cy: number, here: number,
+  enemies: Player[], crowd: (t: number) => number, stacked: Player | undefined, f: number,
+  inLine: (range: number) => boolean, dist: (o: Player) => number,
+): Input {
+
   const centered = Math.abs(p.x - cx) < 0.06 && Math.abs(p.y - cy) < 0.06;
   const myBombs = s.bombs.filter((b) => b.owner === p.id).length;
 
   // 2) Habilidades ofensivas / utilitarias.
-  if (p.cd === 0 && rand(brain) < 0.05) {
+  if (p.cd === 0 && rand(brain) < ABIL[brain.level]) {
     if (p.char === 'chowder' && s.powerups.some((pu) => Math.hypot(pu.x - p.x, pu.y - p.y) <= 4)) {
       out.ability = true;
       return out;
@@ -295,6 +341,7 @@ function think(s: GameState, p: Player, brain: Brain): Input {
       if (canEscape(s, p, cx, cy, quick ? QUICK_FUSE_TICKS : FUSE_TICKS)) {
         if (quick) out.ability = true;
         else out.bomb = true;
+        brain.bombAt = s.tick;
         return out;
       }
     }
@@ -309,7 +356,7 @@ function think(s: GameState, p: Player, brain: Brain): Input {
     const cands: number[] = [];
     for (let t = 0; t < W * H; t++) if (r.dist[t] >= 3) cands.push(t);
     if (cands.length) {
-      const prey = enemies.length && rand(brain) < 0.5 ? enemies[Math.floor(rand(brain) * enemies.length)] : null;
+      const prey = enemies.length && rand(brain) < HUNT[brain.level] ? enemies[Math.floor(rand(brain) * enemies.length)] : null;
       if (prey) {
         // un lugar a 2-3 casillas del rival elegido (no encima de él)
         const near = cands.filter((t) => {
@@ -331,9 +378,9 @@ function think(s: GameState, p: Player, brain: Brain): Input {
     const x = t % W;
     const y = (t / W) | 0;
     let score = -Infinity;
-    if (s.powerups.some((pu) => pu.x === x && pu.y === y)) score = (100 - dd * 4) * brain.greed;
+    if (s.powerups.some((pu) => pu.x === x && pu.y === y && !BAD_ITEMS.includes(pu.kind))) score = (100 - dd * 4) * brain.greed;
     if (myBombs < p.bombs) {
-      if (enemyInBlast(s, p, x, y)) score = Math.max(score, 70 - dd * 3);
+      if (enemyInBlast(s, p, x, y)) score = Math.max(score, HUNT_SCORE[brain.level] - dd * 3);
       else if (nextToBlock(s, x, y)) score = Math.max(score, 45 - dd * 3);
     }
     if (score === -Infinity) score = goal >= 0 ? -1.5 * (Math.abs(x - (goal % W)) + Math.abs(y - ((goal / W) | 0))) - dd * 0.2 : -dd;

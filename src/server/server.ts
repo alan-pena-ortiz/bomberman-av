@@ -191,6 +191,12 @@ wss.on('connection', (ws: WebSocket & { alive?: boolean }) => {
       case 'removeBot':
         sess.room?.removeBot(sess.id);
         break;
+      case 'botLevel':
+        sess.room?.setBotLevel(sess.id, Number(msg.level));
+        break;
+      case 'gift':
+        sess.room?.gift(sess.id, Number(msg.to), Number(msg.kind));
+        break;
       case 'start':
         sess.room?.start(sess.id);
         break;

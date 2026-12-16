@@ -40,6 +40,12 @@
             <option value="2">2 bots</option>
             <option value="3" selected>3 bots</option>
           </select>
+          <select id="botlevel" aria-label="Dificultad de los bots">
+            <option value="0">😴 Fácil</option>
+            <option value="1" selected>🙂 Medio</option>
+            <option value="2">😠 Difícil</option>
+            <option value="3">💀 Experto</option>
+          </select>
         </div>
         <button id="btn-create" class="btn primary">🌐 Crear sala online</button>
         <div class="row">
@@ -72,8 +78,15 @@
       <div class="actions">
         <button id="btn-addbot" class="btn host-only">+ Bot</button>
         <button id="btn-rmbot" class="btn host-only">− Bot</button>
+        <select id="lobby-botlevel" class="host-only" aria-label="Dificultad de los bots">
+          <option value="0">😴 Fácil</option>
+            <option value="1" selected>🙂 Medio</option>
+            <option value="2">😠 Difícil</option>
+            <option value="3">💀 Experto</option>
+        </select>
         <button id="btn-start" class="btn primary host-only">▶ Iniciar</button>
       </div>
+      <p id="bot-level-info" class="tip small"></p>
       <p id="wait-host" class="tip">Esperando a que el anfitrión 👑 inicie…</p>
       <div class="actions"><button id="btn-leave" class="btn ghost">Salir</button></div>
       </div>
@@ -84,6 +97,11 @@
   <div id="ingame" class="hidden">
     <button id="btn-quit" class="corner" aria-label="Salir">✕</button>
     <button id="btn-mute" class="corner second" aria-label="Sonido">🔊</button>
+    <div id="gift" class="hidden">
+      <div class="gift-title">🎁 <span id="gift-msg">Ayuda a un amigo</span></div>
+      <div id="gift-to" class="gift-row"></div>
+      <div id="gift-kinds" class="gift-row"></div>
+    </div>
   </div>
   <div id="overlay" class="hidden"></div>
   <div id="toast"></div>

@@ -267,14 +267,16 @@ test('mapas: todas las formas y escenarios dejan las salidas libres y todo conec
   for (let layout = 0; layout < LAYOUTS; layout++) {
     for (let seed = 1; seed <= 12; seed++) {
       const s = createGame([0, 1, 2, 3].map((i) => ({ id: i + 1, name: 'p' + i, char: CHAR_IDS[i] })), seed * 7 + layout, { layout, theme: seed % THEMES });
-      assert.equal(s.layout, layout);
-      for (const [x, y] of SPAWNS) {
+      assert.equal(s.layout, layout, `el mapa ${layout} cayó al clásico`);
+      assert.equal(s.spawns.length, 4);
+      assert.equal(new Set(s.spawns.map(([x, y]) => y * W + x)).size, 4, `salidas repetidas L${layout}`);
+      for (const [x, y] of s.spawns) {
         assert.equal(tileAt(s, x, y), T_EMPTY, `salida tapada L${layout}`);
         const exits = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dy]) => tileAt(s, x + dx, y + dy) === T_EMPTY).length;
         assert.ok(exits >= 2, `salida sin espacio L${layout} s${seed}`);
       }
       // todo lo que no es muro se alcanza desde la salida 1 (rompiendo bloques)
-      const seen = new Set([SPAWNS[0][1] * W + SPAWNS[0][0]]);
+      const seen = new Set([s.spawns[0][1] * W + s.spawns[0][0]]);
       const queue = [...seen];
       while (queue.length) {
         const c = queue.pop()!;
@@ -290,9 +292,9 @@ test('mapas: todas las formas y escenarios dejan las salidas libres y todo conec
   }
 });
 
-test('eventos sorpresa: salen los 25 y hacen lo suyo', () => {
+test('eventos sorpresa: salen los 75 y hacen lo suyo', () => {
   const seen = new Set<string>();
-  for (let seed = 1; seed < 400 && seen.size < EVENT_KINDS.length; seed++) {
+  for (let seed = 1; seed < 1500 && seen.size < EVENT_KINDS.length; seed++) {
     const s = createGame([{ id: 1, name: 'A', char: 'finn' }, { id: 2, name: 'B', char: 'jake' }, { id: 3, name: 'C', char: 'ben' }], seed);
     const brains = s.players.map((p) => createBrain(seed * 3 + p.id));
     while (s.tick < SUDDEN_DEATH_TICK - sec(5) && s.phase === 'play') {
@@ -304,7 +306,8 @@ test('eventos sorpresa: salen los 25 y hacen lo suyo', () => {
       const ev = s.events.find((e) => e.e === 'event');
       if (!ev || ev.e !== 'event' || !s.ev) continue;
       seen.add(ev.kind);
-      if (ev.kind === 'rain') assert.ok(s.powerups.length >= pus + s.ev.tiles.length);
+      if (ev.kind === 'rain') for (const t of s.ev.tiles) assert.ok(s.powerups.some((p) => p.y * W + p.x === t) || s.flames.some((f) => f.y * W + f.x === t), 'lluvia sin poder');
+      void pus;
       if (ev.kind === 'quake') assert.ok(s.grid.filter((t) => t === T_BLOCK).length < blocks);
       if (ev.kind === 'allkick') assert.ok(s.players.every((p) => p.kick));
       if (ev.kind === 'meteor' && s.ev.tiles.length) {
@@ -350,4 +353,41 @@ test('controles al revés y modo fantasma', () => {
   p.x = 3; p.y = 1;
   run(s, TILE + 2, { 1: { dir: RIGHT, bomb: false, ability: false } });
   assert.ok(p.x > 3.5, 'el fantasma atraviesa bloques');
+});
+
+test('regalos: solo los eliminados, con límite y espera', async () => {
+  const { giveGift, GIFTS_PER_ROUND, GIFT_COOLDOWN } = await import('../src/shared/game.ts');
+  const { PU_BOMB, PU_HEART } = await import('../src/shared/constants.ts');
+  const s = createGame([{ id: 1, name: 'A', char: 'finn' }, { id: 2, name: 'B', char: 'jake' }, { id: 3, name: 'C', char: 'gumball' }], 7, { plain: true });
+  const [a, b] = s.players;
+  assert.equal(giveGift(s, 1, 2, PU_BOMB), false, 'vivo no regala');
+  a.alive = false;
+  a.lives = 0;
+  const before = b.bombs;
+  assert.equal(giveGift(s, 1, 2, PU_BOMB), true);
+  assert.equal(b.bombs, before + 1);
+  assert.equal(giveGift(s, 1, 2, PU_BOMB), false, 'hay que esperar');
+  s.tick += GIFT_COOLDOWN;
+  assert.equal(giveGift(s, 1, 2, PU_HEART), true);
+  s.tick += GIFT_COOLDOWN;
+  assert.equal(giveGift(s, 1, 2, PU_HEART), false, 'solo un corazón');
+  assert.equal(giveGift(s, 1, 2, 99), false, 'tipo inválido');
+  assert.equal(giveGift(s, 1, 1, PU_BOMB), false, 'a sí mismo no');
+  assert.equal(giveGift(s, 1, 3, PU_BOMB), true);
+  s.tick += GIFT_COOLDOWN;
+  assert.equal(a.gifts, GIFTS_PER_ROUND);
+  assert.equal(giveGift(s, 1, 2, PU_BOMB), false, 'se acabaron');
+});
+
+test('dificultad de bots: los 4 niveles juegan sin romper nada', () => {
+  for (let lv = 0; lv < 4; lv++) {
+    const s = createGame(CHAR_IDS.slice(0, 4).map((c, i) => ({ id: i + 1, name: 'b' + i, char: c })), 11 + lv, {});
+    const brains = s.players.map((_, i) => createBrain(i * 99 + lv, lv));
+    assert.equal(brains[0].level, lv);
+    for (let t = 0; t < 60 * 40 && s.phase !== 'over'; t++) {
+      const inp: Record<number, Input> = {};
+      s.players.forEach((p, i) => (inp[p.id] = p.alive ? botInput(s, p, brains[i]) : NO_INPUT));
+      step(s, inp);
+    }
+  }
 });

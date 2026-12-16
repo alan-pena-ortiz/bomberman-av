@@ -2,7 +2,9 @@ import {
   W, H, sec, FUSE_TICKS, QUICK_FUSE_TICKS, FLAME_TICKS, SLIDE_TICKS, BASE_SPEED, SPEED_STEP, MAX_SPEED,
   START_BOMBS, START_FIRE, MAX_BOMBS, MAX_FIRE, SUDDEN_DEATH_TICK, BOOST_MULT, LIVES, RESPAWN_TICKS, RESPAWN_INVULN, SUDDEN_DEATH_EVERY, END_DELAY_TICKS,
   T_EMPTY, T_WALL, T_BLOCK, NONE, UP, DOWN, LEFT, RIGHT, DX, DY, PU_BOMB, PU_FIRE, PU_SPEED, PU_KICK, SPAWNS,
-  THEMES, LAYOUTS, PU_HEART, MAX_LIVES, F_ICE, F_MUD, F_PORTAL,
+  THEMES, LAYOUTS, PU_HEART, MAX_LIVES, F_ICE, F_MUD, F_PORTAL, RARE_ITEMS, BAD_ITEMS,
+  PU_STAR, PU_SHIELD, PU_GHOST, PU_MAXFIRE, PU_CLOCK, PU_MINE, PU_SKULL, PU_TURBO, PU_PIERCE, PU_BOMBBAG, PU_MYSTERY,
+  PU_FREEZE, PU_MAGNET, PU_INVIS, PU_TELEPORT, CURSE_SLOW, CURSE_NOBOMB, CURSE_AUTOBOMB,
 } from './constants.ts';
 import type { Bomb, Entrant, GameState, Input, Player } from './types.ts';
 import { buildMap, addFeatures, pickRule, RULE_LOOT, RULE_CHAOS } from './maps.ts';
@@ -46,7 +48,7 @@ export function createGame(entrants: Entrant[], seed: number, choice: MapChoice 
   const s: GameState = {
     tick: 0, grid: new Array(W * H).fill(T_EMPTY), players: [], bombs: [], flames: [], powerups: [],
     rng: seed | 0, nextId: 1, phase: 'play', winner: null, ending: 0, sd: 0, events: [],
-    theme: 0, ev: null, nextEv: 0, lastEv: '', layout: 0, rule: 0, floor: [], portals: [],
+    theme: 0, ev: null, nextEv: 0, lastEv: '', layout: 0, rule: 0, floor: [], portals: [], spawns: SPAWNS.map(([x, y]) => [x, y] as [number, number]),
   };
   s.theme = c.theme !== undefined && c.theme >= 0 ? c.theme % THEMES : Math.floor(rand(s) * THEMES);
   s.layout = c.layout !== undefined && c.layout >= 0 ? c.layout % LAYOUTS : Math.floor(rand(s) * LAYOUTS);
@@ -54,12 +56,12 @@ export function createGame(entrants: Entrant[], seed: number, choice: MapChoice 
   buildMap(s);
   addFeatures(s);
   if (c.plain) { s.floor.fill(0); s.portals = []; s.powerups = []; }
-  entrants.slice(0, SPAWNS.length).forEach((e, slot) => {
-    const [x, y] = SPAWNS[slot];
+  entrants.slice(0, s.spawns.length).forEach((e, slot) => {
+    const [x, y] = s.spawns[slot];
     s.players.push({
       id: e.id, slot, name: e.name, char: e.char, x, y, facing: DOWN, moving: false, alive: true, deadAt: -1,
       bombs: START_BOMBS, fire: START_FIRE, speed: BASE_SPEED, kick: false, cd: 0, invuln: 0, shield: 0, fly: 0,
-      stun: 0, hide: 0, boost: 0, lives: LIVES, respawnAt: -1, ack: 0, port: -1,
+      stun: 0, hide: 0, boost: 0, lives: LIVES, respawnAt: -1, ack: 0, port: -1, pierce: false, curse: 0, curseT: 0, gifts: 0, giftAt: 0, gaveHeart: false,
     });
   });
   if (!c.plain) pickRule(s);
@@ -93,24 +95,28 @@ export function moveSpeed(s: GameState, p: Player): number {
   else if (f === F_MUD && p.fly === 0) v *= 0.6;
   if (evOn(s, 'turbo')) v *= 1.5;
   if (evOn(s, 'slowmo')) v *= 0.6;
+  if (p.curse === CURSE_SLOW && p.curseT > 0) v *= 0.55;
   return q(v);
 }
 
 /** Casillas que alcanzaría la explosión de una bomba. */
-export function blastTiles(s: GameState, b: { x: number; y: number; range: number }): number[] {
+export function blastTiles(s: GameState, b: { x: number; y: number; range: number; pierce?: boolean; diag?: boolean }): number[] {
   const out = [b.y * W + b.x];
-  for (let d = 1; d <= 4; d++) {
+  for (const [ddx, ddy] of b.diag ? DIAG : CROSS) {
     for (let i = 1; i <= b.range; i++) {
-      const x = b.x + DX[d] * i;
-      const y = b.y + DY[d] * i;
+      const x = b.x + ddx * i;
+      const y = b.y + ddy * i;
       const t = tileAt(s, x, y);
       if (t === T_WALL) break;
       out.push(y * W + x);
-      if (t === T_BLOCK || bombAt(s, x, y)) break;
+      if ((t === T_BLOCK && !b.pierce) || bombAt(s, x, y)) break;
     }
   }
   return out;
 }
+
+const CROSS = [[0, -1], [0, 1], [-1, 0], [1, 0]];
+const DIAG = [[-1, -1], [1, -1], [-1, 1], [1, 1]];
 
 /** Casillas libres y fuera del alcance de bombas y llamas (para reaparecer o teletransportarse). */
 export function safeTiles(s: GameState): number[] {
@@ -131,7 +137,7 @@ export function safeTiles(s: GameState): number[] {
 }
 
 /** Elige la casilla segura más alejada de los rivales (con algo de azar). */
-function farTile(s: GameState, p: Player, prefer?: number): number | null {
+export function farTile(s: GameState, p: Player, prefer?: number): number | null {
   const tiles = safeTiles(s);
   if (!tiles.length) return null;
   if (prefer !== undefined && tiles.includes(prefer)) return prefer;
@@ -151,6 +157,28 @@ function farTile(s: GameState, p: Player, prefer?: number): number | null {
   return best;
 }
 
+/** Lo que un jugador eliminado puede regalarle a otro humano vivo. */
+export const GIFT_KINDS = [PU_BOMB, PU_FIRE, PU_SPEED, PU_SHIELD, PU_STAR, PU_CLOCK, PU_HEART];
+export const GIFTS_PER_ROUND = 3;
+export const GIFT_COOLDOWN = sec(8);
+
+export function canGift(s: GameState, from: Player): boolean {
+  return s.phase === 'play' && !from.alive && from.lives <= 0 && from.gifts < GIFTS_PER_ROUND && s.tick >= from.giftAt;
+}
+
+/** Aplica un regalo de un eliminado a otro jugador. Devuelve si se pudo. */
+export function giveGift(s: GameState, fromId: number, toId: number, kind: number): boolean {
+  const from = s.players.find((p) => p.id === fromId);
+  const to = s.players.find((p) => p.id === toId);
+  if (!from || !to || from === to || !to.alive || !canGift(s, from) || !GIFT_KINDS.includes(kind)) return false;
+  if (kind === PU_HEART && from.gaveHeart) return false;
+  if (kind === PU_HEART) from.gaveHeart = true;
+  from.gifts++;
+  from.giftAt = s.tick + GIFT_COOLDOWN;
+  applyPowerup(s, to, kind);
+  return true;
+}
+
 function kill(s: GameState, p: Player): void {
   p.alive = false;
   p.deadAt = s.tick;
@@ -162,7 +190,7 @@ function kill(s: GameState, p: Player): void {
 }
 
 function respawn(s: GameState, p: Player): void {
-  const [sx, sy] = SPAWNS[p.slot];
+  const [sx, sy] = (s.spawns ?? SPAWNS)[p.slot];
   const t = farTile(s, p, sy * W + sx);
   if (t === null) {
     if (s.tick >= SUDDEN_DEATH_TICK) {
@@ -194,7 +222,7 @@ export function blockedFor(s: GameState, p: Player, tx: number, ty: number): boo
  * (se usa para la predicción en el cliente).
  */
 export function movePlayer(s: GameState, p: Player, dir: number, effects: boolean): void {
-  dir = effDir(s, dir);
+  dir = effDir(s, dir, p);
   if (dir === NONE) return;
   const horiz = dir === LEFT || dir === RIGHT;
   const d = dir === RIGHT || dir === DOWN ? 1 : -1;
@@ -265,13 +293,27 @@ function teleport(s: GameState, p: Player, effects: boolean): void {
   if (effects) s.events.push({ e: 'warp', id: p.id });
 }
 
+/** Alcance de las bombas de un jugador con los eventos activos. */
+export function bombRange(s: GameState, p: Player): number {
+  if (evOn(s, 'tinyfire')) return 1;
+  if (evOn(s, 'maxfire')) return MAX_FIRE;
+  return evOn(s, 'giant') ? p.fire + 3 : p.fire;
+}
+
 export function placeBomb(s: GameState, p: Player, x: number, y: number, fuse = FUSE_TICKS, slide = NONE, ignoreCap = false): boolean {
-  if (!ignoreCap && s.bombs.filter((b) => b.owner === p.id).length >= p.bombs) return false;
+  if (p.curse === CURSE_NOBOMB && p.curseT > 0) return false;
+  if (evOn(s, 'truce')) return false;
+  const cap = evOn(s, 'bombfree') ? MAX_BOMBS : p.bombs;
+  if (!ignoreCap && s.bombs.filter((b) => b.owner === p.id).length >= cap) return false;
   if (tileAt(s, x, y) !== T_EMPTY || bombAt(s, x, y)) return false;
   const passers = s.players.filter((o) => o.alive && overlaps(o, x, y)).map((o) => o.id);
   if (fuse === FUSE_TICKS) fuse = fuseFor(s);
-  const range = evOn(s, 'giant') ? p.fire + 3 : p.fire;
-  s.bombs.push({ id: s.nextId++, owner: p.id, x, y, fuse, range, passers, slide, slideT: 0 });
+  const range = bombRange(s, p);
+  const bomb: Bomb = { id: s.nextId++, owner: p.id, x, y, fuse, range, passers, slide, slideT: 0 };
+  if (p.pierce || evOn(s, 'pierce')) bomb.pierce = true;
+  if (evOn(s, 'xblast')) bomb.diag = true;
+  if (evOn(s, 'rollbombs') && slide === NONE && p.facing) bomb.slide = p.facing;
+  s.bombs.push(bomb);
   s.events.push({ e: 'place', x, y });
   return true;
 }
@@ -286,7 +328,8 @@ export function rollPowerup(s: GameState): number {
   const chance = evOn(s, 'jackpot') ? 0.85 : s.rule === RULE_LOOT ? 0.62 : 0.38;
   if (rand(s) > chance) return 0;
   const r = rand(s);
-  return r < 0.36 ? PU_BOMB : r < 0.72 ? PU_FIRE : r < 0.9 ? PU_SPEED : PU_KICK;
+  if (r < 0.78) return r < 0.29 ? PU_BOMB : r < 0.58 ? PU_FIRE : r < 0.72 ? PU_SPEED : PU_KICK;
+  return RARE_ITEMS[Math.floor(rand(s) * RARE_ITEMS.length)];
 }
 
 function detonate(s: GameState): void {
@@ -296,15 +339,16 @@ function detonate(s: GameState): void {
     s.bombs.splice(s.bombs.indexOf(b), 1);
     s.events.push({ e: 'boom', x: b.x, y: b.y });
     addFlame(s, b.x, b.y, 0);
-    for (let dir = 1; dir <= 4; dir++) {
+    for (const [ddx, ddy] of b.diag ? DIAG : CROSS) {
       for (let i = 1; i <= b.range; i++) {
-        const tx = b.x + DX[dir] * i;
-        const ty = b.y + DY[dir] * i;
+        const tx = b.x + ddx * i;
+        const ty = b.y + ddy * i;
         const t = tileAt(s, tx, ty);
         if (t === T_WALL) break;
         if (t === T_BLOCK) {
           s.grid[ty * W + tx] = T_EMPTY;
           addFlame(s, tx, ty, rollPowerup(s));
+          if (b.pierce) continue;
           break;
         }
         const ob = bombAt(s, tx, ty);
@@ -317,12 +361,68 @@ function detonate(s: GameState): void {
   }
 }
 
-export function applyPowerup(p: Player, kind: number): void {
-  if (kind === PU_BOMB) p.bombs = Math.min(MAX_BOMBS, p.bombs + 1);
-  else if (kind === PU_FIRE) p.fire = Math.min(MAX_FIRE, p.fire + 1);
-  else if (kind === PU_SPEED) p.speed = Math.min(MAX_SPEED, q(p.speed + SPEED_STEP));
-  else if (kind === PU_KICK) p.kick = true;
-  else if (kind === PU_HEART) p.lives = Math.min(MAX_LIVES, p.lives + 1);
+export function applyPowerup(s: GameState, p: Player, kind: number): void {
+  switch (kind) {
+    case PU_BOMB: p.bombs = Math.min(MAX_BOMBS, p.bombs + 1); break;
+    case PU_FIRE: p.fire = Math.min(MAX_FIRE, p.fire + 1); break;
+    case PU_SPEED: p.speed = Math.min(MAX_SPEED, q(p.speed + SPEED_STEP)); break;
+    case PU_KICK: p.kick = true; break;
+    case PU_HEART: p.lives = Math.min(MAX_LIVES, p.lives + 1); break;
+    case PU_STAR: p.invuln = Math.max(p.invuln, sec(6)); break;
+    case PU_SHIELD: p.shield = Math.max(p.shield, sec(12)); break;
+    case PU_GHOST: p.fly = Math.max(p.fly, sec(5)); break;
+    case PU_MAXFIRE: p.fire = MAX_FIRE; break;
+    case PU_CLOCK: p.cd = 0; break;
+    case PU_MINE: {
+      const x = Math.round(p.x);
+      const y = Math.round(p.y);
+      const b = bombAt(s, x, y);
+      if (b) b.fuse = 0;
+      else s.bombs.push({ id: s.nextId++, owner: 0, x, y, fuse: 0, range: 1, passers: [], slide: NONE, slideT: 0 });
+      break;
+    }
+    case PU_SKULL:
+      p.curse = 1 + Math.floor(rand(s) * 4);
+      p.curseT = sec(8);
+      s.events.push({ e: 'curse', id: p.id, curse: p.curse });
+      break;
+    case PU_TURBO: p.boost = Math.max(p.boost, sec(4)); break;
+    case PU_PIERCE: p.pierce = true; break;
+    case PU_BOMBBAG: p.bombs = Math.min(MAX_BOMBS, p.bombs + 2); break;
+    case PU_MYSTERY: {
+      const pool = [PU_BOMB, PU_FIRE, PU_SPEED, PU_STAR, PU_SHIELD, PU_MAXFIRE, PU_BOMBBAG, PU_TURBO, PU_PIERCE, PU_HEART, PU_SKULL];
+      applyPowerup(s, p, pool[Math.floor(rand(s) * pool.length)]);
+      break;
+    }
+    case PU_FREEZE:
+      for (const o of s.players) if (o.alive && o.id !== p.id && o.invuln === 0) o.stun = Math.max(o.stun, sec(1.5));
+      break;
+    case PU_MAGNET:
+      {
+        // primero se separan y luego se aplican (otro imán atraído no debe tocar la lista a medias)
+        const near = (pu: { x: number; y: number; kind: number }) =>
+          !BAD_ITEMS.includes(pu.kind) && pu.kind !== PU_MAGNET && Math.abs(pu.x - p.x) + Math.abs(pu.y - p.y) <= 4;
+        const got = s.powerups.filter(near);
+        s.powerups = s.powerups.filter((pu) => !near(pu));
+        for (const pu of got) {
+          applyPowerup(s, p, pu.kind);
+          s.events.push({ e: 'pick', id: p.id, kind: pu.kind });
+        }
+      }
+      break;
+    case PU_INVIS: p.hide = Math.max(p.hide, sec(6)); break;
+    case PU_TELEPORT: {
+      const t = farTile(s, p);
+      if (t !== null) {
+        p.x = t % W;
+        p.y = Math.floor(t / W);
+        p.port = -1;
+        p.invuln = Math.max(p.invuln, sec(1));
+        s.events.push({ e: 'warp', id: p.id });
+      }
+      break;
+    }
+  }
 }
 
 function useAbility(s: GameState, p: Player): boolean {
@@ -366,7 +466,7 @@ function useAbility(s: GameState, p: Player): boolean {
       });
       if (best < 0) return false;
       const [pu] = s.powerups.splice(best, 1);
-      applyPowerup(p, pu.kind);
+      applyPowerup(s, p, pu.kind);
       s.events.push({ e: 'pick', id: p.id, kind: pu.kind });
       return true;
     }
@@ -436,7 +536,7 @@ function useAbility(s: GameState, p: Player): boolean {
     case 'scooby': {
       const kinds = [PU_BOMB, PU_FIRE, PU_SPEED, PU_BOMB, PU_FIRE, PU_KICK];
       const kind = kinds[Math.floor(rand(s) * kinds.length)];
-      applyPowerup(p, kind);
+      applyPowerup(s, p, kind);
       s.events.push({ e: 'pick', id: p.id, kind });
       return true;
     }
@@ -520,17 +620,19 @@ export function step(s: GameState, inputs: Record<number, Input | undefined>): v
     if (p.stun > 0) p.stun--;
     if (p.hide > 0) p.hide--;
     if (p.boost > 0) p.boost--;
+    if (p.curseT > 0 && --p.curseT === 0) p.curse = 0;
     if (p.fly > 0) {
       p.fly--;
       if (p.fly === 0 && tileAt(s, Math.round(p.x), Math.round(p.y)) !== T_EMPTY) p.fly = 1;
     }
     p.moving = inp.dir !== NONE;
     if (inp.dir !== NONE) {
-      p.facing = effDir(s, inp.dir);
+      p.facing = effDir(s, inp.dir, p);
       movePlayer(s, p, inp.dir, true);
     }
-    if (inp.bomb) placeBomb(s, p, Math.round(p.x), Math.round(p.y));
-    if (inp.ability && p.cd === 0 && useAbility(s, p)) {
+    if (inp.bomb || (p.curse === CURSE_AUTOBOMB && p.curseT > 0 && s.tick % 20 === 0)) placeBomb(s, p, Math.round(p.x), Math.round(p.y));
+    if (evOn(s, 'hyper') && p.cd > 0) p.cd = Math.max(0, p.cd - 2);
+    if (inp.ability && p.cd === 0 && !evOn(s, 'noabil') && !evOn(s, 'truce') && useAbility(s, p)) {
       p.cd = sec(getChar(p.char).cooldown);
       s.events.push({ e: 'ability', id: p.id });
     }
@@ -540,8 +642,8 @@ export function step(s: GameState, inputs: Record<number, Input | undefined>): v
     const pi = s.powerups.findIndex((pu) => pu.x === tx && pu.y === ty);
     if (pi >= 0) {
       const [pu] = s.powerups.splice(pi, 1);
-      applyPowerup(p, pu.kind);
-      if (evOn(s, 'double') && pu.kind !== PU_HEART) applyPowerup(p, pu.kind);
+      applyPowerup(s, p, pu.kind);
+      if (evOn(s, 'double') && pu.kind !== PU_HEART) applyPowerup(s, p, pu.kind);
       s.events.push({ e: 'pick', id: p.id, kind: pu.kind });
     }
   }
@@ -561,7 +663,7 @@ export function step(s: GameState, inputs: Record<number, Input | undefined>): v
       } else b.slide = NONE;
     }
     // bombas congeladas no avanzan; en cámara lenta la mecha va a la mitad
-    if (!evOn(s, 'freeze') && !(evOn(s, 'slowmo') && s.tick % 2 === 0)) b.fuse--;
+    if (!evOn(s, 'freeze') && !evOn(s, 'paralysis') && !(evOn(s, 'slowmo') && s.tick % 2 === 0)) b.fuse--;
     else if (b.fuse <= 0) b.fuse = 0;
   }
   mapEvents(s);

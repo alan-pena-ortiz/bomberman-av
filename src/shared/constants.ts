@@ -52,11 +52,42 @@ export const PU_KICK = 4;
 
 export const PU_HEART = 5; // vida extra (solo aparece en eventos)
 export const MAX_LIVES = 5;
+// Objetos nuevos (raros)
+export const PU_STAR = 6; // invencible un rato
+export const PU_SHIELD = 7; // escudo que aguanta un golpe
+export const PU_GHOST = 8; // atraviesa bloques y bombas
+export const PU_MAXFIRE = 9; // fuego al máximo
+export const PU_CLOCK = 10; // habilidad recargada
+export const PU_MINE = 11; // ¡trampa! explota al tomarla
+export const PU_SKULL = 12; // maldición al azar
+export const PU_TURBO = 13; // velocidad extra un rato
+export const PU_PIERCE = 14; // tus explosiones atraviesan bloques
+export const PU_BOMBBAG = 15; // +2 bombas
+export const PU_MYSTERY = 16; // sorpresa
+export const PU_FREEZE = 17; // congela a los demás
+export const PU_MAGNET = 18; // atrae los poderes cercanos
+export const PU_INVIS = 19; // invisible un rato
+export const PU_TELEPORT = 20; // te lleva a un lugar seguro
+export const RARE_ITEMS = [PU_STAR, PU_SHIELD, PU_GHOST, PU_MAXFIRE, PU_CLOCK, PU_MINE, PU_SKULL, PU_TURBO, PU_PIERCE, PU_BOMBBAG, PU_MYSTERY, PU_FREEZE, PU_MAGNET, PU_INVIS, PU_TELEPORT];
+/** Objetos que los bots evitan. */
+export const BAD_ITEMS = [PU_MINE, PU_SKULL];
+export const ITEM_NAMES: Record<number, string> = {
+  1: '💣 +1 bomba', 2: '🔥 +1 fuego', 3: '⚡ +velocidad', 4: '👟 patada', 5: '❤️ +1 vida',
+  6: '⭐ ¡Invencible!', 7: '🛡️ Escudo', 8: '👻 Atraviesa todo', 9: '🌋 Fuego máximo', 10: '🔋 Habilidad lista',
+  11: '💥 ¡Mina!', 12: '💀 ¡Maldición!', 13: '👟 Turbo', 14: '🗡️ Fuego perforante', 15: '🎒 +2 bombas',
+  16: '❓ Sorpresa', 17: '❄️ Congela a todos', 18: '🧲 Imán', 19: '🫥 Invisible', 20: '🌀 Teletransporte',
+};
+// Maldiciones de la calavera
+export const CURSE_SLOW = 1;
+export const CURSE_REVERSE = 2;
+export const CURSE_NOBOMB = 3;
+export const CURSE_AUTOBOMB = 4;
+export const CURSE_NAMES = ['', '🐌 lento', '🔄 al revés', '🚫 sin bombas', '💣 bombas sin control'];
 
 /** Escenarios visuales (se eligen al azar cada ronda). */
 export const THEMES = 10;
 /** Formas de mapa (se eligen al azar cada ronda). */
-export const LAYOUTS = 12;
+export const LAYOUTS = 62;
 /** Reglas especiales de ronda (0 = ninguna). */
 export const RULES = 9;
 
@@ -66,6 +97,7 @@ export const F_ICE = 1; // hielo: rápido
 export const F_MUD = 2; // lodo / arenas movedizas: lento
 export const F_BUSH = 3; // arbusto: esconde a quien pasa
 export const F_PORTAL = 4; // portal: te lleva a su pareja
+export const F_VOID = 5; // fuera del mapa (no se dibuja)
 
 export const SPAWNS: ReadonlyArray<readonly [number, number]> = [
   [1, 1],

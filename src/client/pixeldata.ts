@@ -558,4 +558,64 @@ export const PU_ART: Record<number, PixelArt> = {
     pal: { r: '#ff3b5c', w: '#ffd0dc', d: '#b01a3a' },
     rows: ['........', '.rr..rr.', 'rwrrrrrr', 'rwrrrrrr', 'rrrrrrrd', '.rrrrrd.', '..rrrd..', '...rd...'],
   },
+  6: {
+    pal: { y: '#ffe14d', o: '#ff9a1a', w: '#fffbe0' },
+    rows: ['...yy...', '...yy...', 'yyyyyyyy', '.yywwyy.', '..yyyy..', '.yyooyy.', '.yo..oy.', '.o....o.'],
+  },
+  7: {
+    pal: { b: '#3aa0ff', l: '#9ad8ff', k: K },
+    rows: ['.kkkkkk.', 'kbbllbbk', 'kblllbbk', 'kbbllbbk', 'kbbbbbbk', '.kbbbbk.', '..kbbk..', '...kk...'],
+  },
+  8: {
+    pal: { w: '#f0f4ff', g: '#9aa8d0', k: K },
+    rows: ['..wwww..', '.wwwwww.', 'wwkwwkww', 'wwkwwkww', 'wwwwwwww', 'wwwggwww', 'wwwwwwww', 'w.ww.ww.'],
+  },
+  9: {
+    pal: { r: '#d01a1a', o: '#ff6a1f', y: '#ffd23f', b: '#5a3a2a' },
+    rows: ['...yy...', '..yooy..', '..oroo..', '...rr...', '..bbbb..', '.bbbbbb.', 'bbbbbbbb', 'bbbbbbbb'],
+  },
+  10: {
+    pal: { g: '#3ad06a', k: K, w: '#e8fff0' },
+    rows: ['...kk...', '.kkkkkk.', '.kggggk.', '.kggggk.', '.kwwwwk.', '.kggggk.', '.kggggk.', '.kkkkkk.'],
+  },
+  11: {
+    pal: { k: '#3a3a44', r: '#ff3030', g: '#6a6a78' },
+    rows: ['........', '...rr...', '...rr...', '.kkkkkk.', 'kggggggk', 'kkkkkkkk', '.k.kk.k.', '........'],
+  },
+  12: {
+    pal: { w: '#f0ece0', k: K, p: '#9a3aff' },
+    rows: ['.pwwwwp.', 'wwwwwwww', 'wkkwwkkw', 'wkkwwkkw', 'wwwkkwww', '.wwwwww.', '.wkwkwk.', '..wwww..'],
+  },
+  13: {
+    pal: { c: '#3ae0ff', k: K, w: '#ffffff' },
+    rows: ['.....c..', '..kkk.c.', '..kck..c', '..kck...', '..kcckk.', '.kcccccw', '.kcccccw', '..kkkkk.'],
+  },
+  14: {
+    pal: { s: '#d8e0f0', k: '#5a6078', y: '#ffd23f', r: '#ff4b1f' },
+    rows: ['......ss', '.....ss.', '....ss..', '.r.ss...', '..rs....', '..kr....', '.k..r...', 'k.......'],
+  },
+  15: {
+    pal: { b: '#8a5a2a', d: '#5a3a1a', k: K, y: '#ffd23f' },
+    rows: ['..y..y..', '.kkkkkk.', '.kbbbbk.', 'kbbddbbk', 'kbbbbbbk', 'kbbkkbbk', 'kbbbbbbk', '.kkkkkk.'],
+  },
+  16: {
+    pal: { p: '#b05aff', w: '#ffffff', k: K },
+    rows: ['.pppppp.', 'pppwwppp', 'ppwppwpp', 'ppppwppp', 'pppwpppp', 'pppppppp', 'pppwpppp', '.pppppp.'],
+  },
+  17: {
+    pal: { c: '#9ae8ff', w: '#ffffff', b: '#3a8ad0' },
+    rows: ['...w....', '.w.c.w..', '..ccc...', 'wcbwbcw.', '..ccc...', '.w.c.w..', '...w....', '........'],
+  },
+  18: {
+    pal: { r: '#e0302e', s: '#d8e0f0', k: K },
+    rows: ['........', '.rrrrrr.', 'rrrrrrrr', 'rrk..krr', 'rr....rr', 'ss....ss', 'ss....ss', '........'],
+  },
+  19: {
+    pal: { w: '#c8d8ff', k: '#6a7aa0' },
+    rows: ['..w.ww..', '.w....w.', 'w.k..k.w', 'w......w', '.......w', 'w......w', '.w.ww.w.', '........'],
+  },
+  20: {
+    pal: { p: '#6a3aff', c: '#3ae0ff', w: '#ffffff' },
+    rows: ['..pppp..', '.pccccp.', 'pcpppcwp', 'pcpwpcpp', 'pcpcppcp', 'pcppppcp', '.pccccp.', '..pppp..'],
+  },
 };

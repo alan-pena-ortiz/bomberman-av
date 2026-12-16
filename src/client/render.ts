@@ -1,4 +1,5 @@
-import { W, H, SLOT_COLORS, T_WALL, T_BLOCK, SUDDEN_DEATH_TICK, TICK_RATE, WINS_TO_MATCH, LIVES, sec, F_ICE, F_MUD, F_BUSH, DX, DY } from '../shared/constants.ts';
+import { ITEM_NAMES, CURSE_NAMES } from '../shared/constants.ts';
+import { W, H, SLOT_COLORS, T_WALL, T_BLOCK, SUDDEN_DEATH_TICK, TICK_RATE, WINS_TO_MATCH, LIVES, sec, F_ICE, F_MUD, F_BUSH, F_VOID, DX, DY } from '../shared/constants.ts';
 import { EVENT_INFO, evOn } from '../shared/events.ts';
 import { LAYOUT_NAMES, RULE_NAMES } from '../shared/maps.ts';
 import { getChar } from '../shared/characters.ts';
@@ -138,6 +139,7 @@ export class Renderer {
   private pAlpha = 1; // transparencia de los jugadores (modo fantasma)
   private confettiDone = false;
   private wind: { x: number; y: number; l: number }[] = [];
+  private texts: { x: number; y: number; text: string; life: number; color: string }[] = [];
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -178,9 +180,64 @@ export class Renderer {
   }
 
   draw(v: View): void {
+    const base = this.layout;
+    this.layout = this.zoomed(v.s, base);
+    try {
+      this.drawWorld(v, base);
+    } finally {
+      this.layout = base;
+    }
+    this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    this.drawHud(v);
+    this.drawControls(v);
+  }
+
+  private zoomKey = '';
+  private zoomBox = { x0: 0, y0: 0, x1: W - 1, y1: H - 1, rect: true };
+  /** Mapas chicos o con forma: la cámara se acerca para que se vean grandes. */
+  private zoomed(s: GameState, base: Layout): Layout {
+    const floor = s.floor ?? [];
+    const key = floor.join('');
+    if (key !== this.zoomKey) {
+      this.zoomKey = key;
+      let x0 = W, y0 = H, x1 = -1, y1 = -1;
+      for (let i = 0; i < W * H; i++) {
+        if (floor[i] === F_VOID) continue;
+        const x = i % W;
+        const y = Math.floor(i / W);
+        x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+      }
+      if (x1 < 0) { x0 = 0; y0 = 0; x1 = W - 1; y1 = H - 1; }
+      let rect = true;
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (floor[y * W + x] === F_VOID) rect = false;
+      this.zoomBox = { x0, y0, x1, y1, rect };
+    }
+    const z = this.zoomBox;
+    const bw = z.x1 - z.x0 + 1;
+    const bh = z.y1 - z.y0 + 1;
+    const k = Math.min(W / bw, H / bh, 1.6);
+    if (k <= 1.001) return base;
+    const T = base.T * k;
+    return {
+      ...base,
+      T,
+      bx: base.bx + (W * base.T - bw * T) / 2 - z.x0 * T,
+      by: base.by + (H * base.T - bh * T) / 2 - z.y0 * T,
+    };
+  }
+
+  /** Pinta solo las casillas del mapa (no el vacío de alrededor). */
+  private fillPlayable(s: GameState, color: string): void {
     const { ctx } = this;
-    const L = this.layout;
-    const { T, bx, by } = L;
+    const { T, bx, by } = this.layout;
+    const floor = s.floor ?? [];
+    ctx.fillStyle = color;
+    for (let i = 0; i < W * H; i++) if (floor[i] !== F_VOID) ctx.fillRect(bx + (i % W) * T, by + Math.floor(i / W) * T, T + 0.5, T + 0.5);
+  }
+
+  private drawWorld(v: View, base: Layout): void {
+    const { ctx } = this;
+    const { T, bx, by } = this.layout;
     const s = v.s;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.imageSmoothingEnabled = false;
@@ -192,19 +249,36 @@ export class Renderer {
     this.themeBackdrop(info, v.now, dt);
     this.gameEffects(v, s, dt);
 
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(base.bx - 8, base.by - 8, W * base.T + 16, H * base.T + 16);
+    ctx.clip();
     // Sacudida de cámara (explosiones, terremoto): solo mueve el tablero.
     const sh = this.shakeAmt;
     if (sh > 0.2) ctx.translate((Math.random() - 0.5) * sh, (Math.random() - 0.5) * sh);
     this.shakeAmt *= Math.pow(0.0015, dt);
 
-    // marco del tablero con el color del tema
-    ctx.fillStyle = 'rgba(0,0,0,0.35)';
-    ctx.fillRect(bx - 3, by + 4, W * T + 6, H * T + 3);
-    ctx.strokeStyle = info.accent;
-    ctx.globalAlpha = 0.55 + 0.25 * Math.sin(v.now / 600);
-    ctx.lineWidth = 3;
-    ctx.strokeRect(bx - 2.5, by - 2.5, W * T + 5, H * T + 5);
-    ctx.globalAlpha = 1;
+    // marco del tablero con el color del tema (en mapas con forma, una sombra por casilla)
+    const zb = this.zoomBox;
+    const fx0 = bx + zb.x0 * T;
+    const fy0 = by + zb.y0 * T;
+    const fw = (zb.x1 - zb.x0 + 1) * T;
+    const fh = (zb.y1 - zb.y0 + 1) * T;
+    if (zb.rect) {
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.fillRect(fx0 - 3, fy0 + 4, fw + 6, fh + 3);
+      ctx.strokeStyle = info.accent;
+      ctx.globalAlpha = 0.55 + 0.25 * Math.sin(v.now / 600);
+      ctx.lineWidth = 3;
+      ctx.strokeRect(fx0 - 2.5, fy0 - 2.5, fw + 5, fh + 5);
+      ctx.globalAlpha = 1;
+    } else {
+      const fl = s.floor ?? [];
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      for (let i = 0; i < W * H; i++) if (fl[i] !== F_VOID) ctx.fillRect(bx + (i % W) * T + 3, by + Math.floor(i / W) * T + 5, T, T);
+      ctx.shadowColor = info.accent;
+      ctx.shadowBlur = 0;
+    }
 
     // Tablero: se redibuja solo cuando cambia (bloques rotos, muerte súbita, tema).
     const floor = s.floor ?? [];
@@ -222,6 +296,7 @@ export class Renderer {
           const t = s.grid[y * W + x];
           const px = x * T;
           const py = y * T;
+          if (floor[y * W + x] === F_VOID) continue;
           if (t === T_WALL) g.drawImage(tiles.wall, px, py, T, T);
           else {
             g.drawImage((x + y) % 2 ? tiles.floorA : tiles.floorB, px, py, T, T);
@@ -253,8 +328,7 @@ export class Renderer {
     ctx.drawImage(this.board, bx, by, W * T, H * T);
     this.drawPortals(v, s);
     if (evOn(s, 'rink')) {
-      ctx.fillStyle = `rgba(180,235,255,${0.22 + 0.05 * Math.sin(v.now / 300)})`;
-      ctx.fillRect(bx, by, W * T, H * T);
+      this.fillPlayable(s, `rgba(180,235,255,${0.22 + 0.05 * Math.sin(v.now / 300)})`);
     }
     if (evOn(s, 'jackpot')) {
       // destellos dorados sobre los bloques
@@ -281,9 +355,10 @@ export class Renderer {
       glow.addColorStop(1, 'rgba(255,230,120,0)');
       ctx.fillStyle = glow;
       ctx.fillRect(px - T * 0.25, py - T * 0.25, T * 1.5, T * 1.5);
-      ctx.fillStyle = '#1e2a5a';
+      const rare = pu.kind >= 6;
+      ctx.fillStyle = rare ? '#3a1a5a' : '#1e2a5a';
       ctx.fillRect(px + T * 0.1, py + T * 0.1 + bob, T * 0.8, T * 0.8);
-      ctx.strokeStyle = Math.floor(v.now / 250) % 2 ? '#ffd23f' : '#ffffff';
+      ctx.strokeStyle = rare ? `hsl(${(v.now / 4 + pu.x * 40) % 360}, 90%, 65%)` : Math.floor(v.now / 250) % 2 ? '#ffd23f' : '#ffffff';
       ctx.lineWidth = Math.max(1, T * 0.06);
       ctx.strokeRect(px + T * 0.1, py + T * 0.1 + bob, T * 0.8, T * 0.8);
       ctx.drawImage(puSprite(pu.kind), px + T * 0.18, py + T * 0.18 + bob, T * 0.64, T * 0.64);
@@ -297,6 +372,7 @@ export class Renderer {
     }
 
     this.drawMapEvent(v, s);
+
 
     // Bombas
     const prevBombs = new Map((v.prev?.bombs ?? []).map((b) => [b.id, b]));
@@ -401,12 +477,36 @@ export class Renderer {
     for (const { p, x, y } of drawList) this.drawPlayer(v, p, x, y);
     this.pAlpha = 1;
     this.drawBushes(v, s, drawList);
+    this.drawEventExtras(v, s);
 
     // Partículas (escombros, chispas)
     for (const f of this.fx) {
       ctx.globalAlpha = Math.max(0, f.life / f.max);
       ctx.fillStyle = f.color;
       ctx.fillRect(bx + f.x * T - f.size / 2, by + f.y * T - f.size / 2, f.size, f.size);
+    }
+    ctx.globalAlpha = 1;
+
+    // Maldición activa: un icono que flota sobre la cabeza
+    for (const { p, x, y } of drawList) {
+      if (!p.alive || !p.curse) continue;
+      const icon = (CURSE_NAMES[p.curse] ?? '').split(' ')[0];
+      const bob = Math.sin(v.now / 140) * T * 0.06;
+      ctx.globalAlpha = 0.9;
+      ctx.fillStyle = 'rgba(80, 20, 120, 0.75)';
+      ctx.beginPath();
+      ctx.arc(bx + (x + 0.5) * T, by + (y - 0.35) * T + bob, T * 0.26, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.font = `${Math.round(T * 0.36)}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(icon, bx + (x + 0.5) * T, by + (y - 0.35) * T + bob);
+    }
+    // Textos flotantes (objetos, maldiciones, regalos)
+    for (const t of this.texts) {
+      ctx.globalAlpha = Math.min(1, t.life / 0.5);
+      this.banner(t.text, bx + t.x * T, by + t.y * T, T * 0.36, t.color);
     }
     ctx.globalAlpha = 1;
 
@@ -441,9 +541,7 @@ export class Renderer {
       this.banner('¡MUERTE SÚBITA!', bx + (W * T) / 2, by + (H * T) / 2, T * 0.9, '#ff5252');
     }
 
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    this.drawHud(v);
-    this.drawControls(v);
+    ctx.restore();
   }
 
   /** Fondo del tema con degradado y partículas ambientales (hojas, arena, nieve, brasas...). */
@@ -528,6 +626,24 @@ export class Renderer {
           if (p) this.burst(p.x + 0.5, p.y + 0.5, ['#b08aff', '#ffffff', '#4ad8ff'], 14, 2.5);
         }
         if (e.e === 'boom') this.burst(e.x + 0.5, e.y + 0.5, ['#ffd23f', '#ff6a1f', '#ffffff'], 6, 3);
+        if (e.e === 'pick' && (e.kind >= 6 || e.id === v.meId)) {
+          const p = s.players.find((o) => o.id === e.id);
+          if (p) this.floatText(p.x + 0.5, p.y - 0.2, ITEM_NAMES[e.kind] ?? '', e.kind === 11 || e.kind === 12 ? '#ff8a8a' : '#ffe14d');
+        }
+        if (e.e === 'curse') {
+          const p = s.players.find((o) => o.id === e.id);
+          if (p) {
+            this.floatText(p.x + 0.5, p.y - 0.6, CURSE_NAMES[e.curse] ?? '', '#d08aff');
+            this.burst(p.x + 0.5, p.y + 0.5, ['#7a2aff', '#2a1a3a', '#d08aff'], 16, 2.5);
+          }
+        }
+        if (e.e === 'gift') {
+          const p = s.players.find((o) => o.id === e.to);
+          if (p) {
+            this.floatText(p.x + 0.5, p.y - 0.4, '🎁 ' + (ITEM_NAMES[e.kind] ?? ''), '#7cff8a');
+            this.burst(p.x + 0.5, p.y + 0.5, ['#ffe14d', '#ff8fc8', '#7cff8a', '#ffffff'], 26, 3.5);
+          }
+        }
       }
       if (booms) this.shakeAmt = Math.max(this.shakeAmt, Math.min(12, 4 + booms * 2.5));
       const g = s.grid;
@@ -559,7 +675,14 @@ export class Renderer {
       f.life -= dt;
     }
     this.fx = this.fx.filter((f) => f.life > 0);
+    for (const t of this.texts) { t.life -= dt; t.y -= dt * 0.8; }
+    this.texts = this.texts.filter((t) => t.life > 0);
     void v;
+  }
+
+  private floatText(x: number, y: number, text: string, color: string): void {
+    if (!text || this.texts.length > 12) return;
+    this.texts.push({ x, y, text, life: 1.6, color });
   }
 
   private burst(x: number, y: number, colors: string[], n: number, speed: number): void {
@@ -632,6 +755,140 @@ export class Renderer {
   }
 
   /** Avisos, marcas y capas de los eventos sorpresa. */
+  /** Avisos y dibujos de los eventos que no tienen el suyo propio. */
+  private drawEventExtras(v: View, s: GameState): void {
+    const ev = s.ev;
+    if (!ev) return;
+    const { ctx } = this;
+    const { T, bx, by } = this.layout;
+    const warn = s.tick <= ev.boom && ev.boom > ev.at;
+    const left = ev.boom - s.tick;
+    const pulse = 0.5 + 0.5 * Math.sin(v.now / (left < sec(0.8) ? 50 : 110));
+    const since = s.tick - ev.boom;
+    const tileRect = (t: number, col: string) => {
+      ctx.fillStyle = col;
+      ctx.fillRect(bx + (t % W) * T, by + Math.floor(t / W) * T, T, T);
+    };
+    const DANGER = ['sniper', 'firecross', 'lavariver', 'boulder', 'carpet', 'fireworks', 'blockbombs', 'trap'];
+    if (warn && DANGER.includes(ev.kind)) {
+      for (const t of ev.tiles) tileRect(t, `rgba(255,60,40,${0.14 + 0.26 * pulse})`);
+      if (ev.kind === 'sniper' || ev.kind === 'fireworks') {
+        ctx.strokeStyle = '#ff3b3b';
+        ctx.lineWidth = Math.max(2, T * 0.07);
+        for (const t of ev.tiles) {
+          const cx = bx + ((t % W) + 0.5) * T;
+          const cy = by + (Math.floor(t / W) + 0.5) * T;
+          ctx.beginPath();
+          ctx.arc(cx, cy, T * (0.22 + 0.12 * pulse), 0, Math.PI * 2);
+          ctx.moveTo(cx - T * 0.45, cy);
+          ctx.lineTo(cx + T * 0.45, cy);
+          ctx.moveTo(cx, cy - T * 0.45);
+          ctx.lineTo(cx, cy + T * 0.45);
+          ctx.stroke();
+        }
+      }
+      if (ev.kind === 'boulder' && ev.tiles.length) {
+        // flecha al inicio de la fila
+        const t = ev.tiles[0];
+        const cx = bx + ((t % W) + 0.5) * T;
+        const cy = by + (Math.floor(t / W) + 0.5) * T;
+        const d = DX[ev.dir] || 1;
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.moveTo(cx + d * T * 0.4, cy);
+        ctx.lineTo(cx - d * T * 0.2, cy - T * 0.3);
+        ctx.lineTo(cx - d * T * 0.2, cy + T * 0.3);
+        ctx.fill();
+      }
+    }
+    // carrera de la alfombra/fuegos: lo que falta por caer queda marcado
+    if (!warn && (ev.kind === 'carpet' || ev.kind === 'fireworks') && s.tick < ev.until) {
+      const step = ev.kind === 'carpet' ? sec(0.2) : sec(0.35);
+      ev.tiles.forEach((t, i) => { if (i * step > since) tileRect(t, `rgba(255,60,40,${0.1 + 0.12 * pulse})`); });
+    }
+    if (warn && ev.kind === 'tempwalls') {
+      ctx.setLineDash([T * 0.15, T * 0.1]);
+      ctx.strokeStyle = '#c8d0ff';
+      ctx.lineWidth = 2;
+      for (const t of ev.tiles) {
+        tileRect(t, `rgba(160,170,220,${0.15 + 0.3 * pulse})`);
+        ctx.strokeRect(bx + (t % W) * T + 3, by + Math.floor(t / W) * T + 3, T - 6, T - 6);
+      }
+      ctx.setLineDash([]);
+    }
+    // roca rodando
+    if (ev.kind === 'boulder' && !warn && s.tick < ev.until) {
+      const f = since / sec(0.18);
+      const i = Math.min(ev.tiles.length - 1, Math.floor(f));
+      const t = ev.tiles[i];
+      if (t !== undefined) {
+        const cx = bx + ((t % W) + 0.5 + DX[ev.dir] * (f - i - 0.5)) * T;
+        const cy = by + (Math.floor(t / W) + 0.5) * T;
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(f * 1.6 * (DX[ev.dir] || 1));
+        ctx.fillStyle = '#7a6a5a';
+        ctx.strokeStyle = '#14101c';
+        ctx.lineWidth = Math.max(2, T * 0.06);
+        ctx.beginPath();
+        ctx.arc(0, 0, T * 0.46, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#5a4a3a';
+        ctx.fillRect(-T * 0.2, -T * 0.25, T * 0.16, T * 0.16);
+        ctx.fillRect(T * 0.08, T * 0.05, T * 0.2, T * 0.14);
+        ctx.restore();
+      }
+    }
+    // tornado
+    if (ev.kind === 'tornado' && ev.tiles.length && s.tick < ev.until) {
+      const t = ev.tiles[0];
+      const cx = bx + ((t % W) + 0.5) * T;
+      const cy = by + (Math.floor(t / W) + 0.5) * T;
+      ctx.globalAlpha = warn ? 0.35 + 0.3 * pulse : 0.85;
+      ctx.strokeStyle = '#d8e8f0';
+      ctx.lineWidth = Math.max(2, T * 0.07);
+      for (let k = 0; k < 5; k++) {
+        const r = T * (0.12 + k * 0.09);
+        const yy = cy + T * 0.35 - k * T * 0.18;
+        const a = v.now / 90 + k;
+        ctx.beginPath();
+        ctx.ellipse(cx + Math.sin(a) * T * 0.06, yy, r, r * 0.35, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
+    // piñata colgando sobre su bloque
+    if (ev.kind === 'pinata' && ev.tiles.length && s.grid[ev.tiles[0]] === T_BLOCK) {
+      const t = ev.tiles[0];
+      const px = bx + (t % W) * T;
+      const py = by + Math.floor(t / W) * T;
+      const sw = Math.sin(v.now / 250) * T * 0.05;
+      const cols = ['#ff5aa8', '#ffe14d', '#40c4ff', '#69f0ae', '#ff8a3a'];
+      for (let i = 0; i < 5; i++) {
+        ctx.fillStyle = cols[i];
+        ctx.fillRect(px + T * 0.12 + sw, py + T * (0.12 + i * 0.15), T * 0.76, T * 0.15);
+      }
+      ctx.strokeStyle = '#14101c';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(px + T * 0.12 + sw, py + T * 0.12, T * 0.76, T * 0.75);
+      ctx.fillStyle = '#14101c';
+      ctx.fillRect(px + T * 0.3 + sw, py + T * 0.3, T * 0.08, T * 0.08);
+    }
+    // lava en cuadros: aviso de qué color se quema después
+    if (ev.kind === 'floorlava' && s.tick < ev.until) {
+      const ph = warn ? 0 : Math.floor(since / sec(1.2)) + 1;
+      const tLeft = warn ? left : sec(1.2) - (since % sec(1.2));
+      if (ph < 4 && tLeft < sec(0.9)) {
+        for (let i = 0; i < W * H; i++) {
+          const x = i % W;
+          const y = Math.floor(i / W);
+          if (s.grid[i] === 0 && (x + y) % 2 === ph % 2) tileRect(i, `rgba(255,90,20,${0.12 + 0.22 * pulse})`);
+        }
+      }
+    }
+  }
+
   private drawMapEvent(v: View, s: GameState): void {
     const ev = s.ev;
     if (!ev) return;
@@ -737,7 +994,8 @@ export class Renderer {
     const ev = s.ev;
     const BW = W * T;
     const BH = H * T;
-    if (ev && evOn(s, 'fog')) {
+    if (ev && (evOn(s, 'fog') || evOn(s, 'blackout'))) {
+      const dark = ev.kind === 'blackout';
       const me = list.find((d) => d.p.id === v.meId && d.p.alive);
       const fade = Math.min(1, (s.tick - ev.at) / sec(0.8), (ev.until - s.tick) / sec(0.8));
       ctx.save();
@@ -747,9 +1005,9 @@ export class Renderer {
       if (me) {
         const cx = bx + (me.x + 0.5) * T;
         const cy = by + (me.y + 0.5) * T;
-        const g = ctx.createRadialGradient(cx, cy, T * 1.4, cx, cy, T * 3.2);
+        const g = ctx.createRadialGradient(cx, cy, T * (dark ? 0.7 : 1.4), cx, cy, T * (dark ? 1.9 : 3.2));
         g.addColorStop(0, 'rgba(10,12,24,0)');
-        g.addColorStop(1, `rgba(10,12,24,${0.94 * fade})`);
+        g.addColorStop(1, `rgba(${dark ? '2,2,6' : '10,12,24'},${(dark ? 0.98 : 0.94) * fade})`);
         ctx.fillStyle = g;
       } else ctx.fillStyle = `rgba(10,12,24,${0.7 * fade})`;
       ctx.fillRect(bx, by, BW, BH);
@@ -760,16 +1018,47 @@ export class Renderer {
       }
       ctx.restore();
     }
-    if (evOn(s, 'slowmo')) {
-      ctx.fillStyle = 'rgba(120,200,255,0.12)';
+    if (ev && evOn(s, 'spotlight')) {
+      // todo a oscuras menos un reflector que barre el mapa
+      const fade = Math.min(1, (s.tick - ev.boom) / sec(0.6), (ev.until - s.tick) / sec(0.6));
+      const k = (s.tick - ev.boom) / TICK_RATE;
+      const cx = bx + (W / 2 + Math.sin(k * 0.9) * (W / 2 - 1.5)) * T;
+      const cy = by + (H / 2 + Math.sin(k * 1.37 + 1) * (H / 2 - 1.5)) * T;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(bx, by, BW, BH);
+      ctx.clip();
+      const g = ctx.createRadialGradient(cx, cy, T * 1.6, cx, cy, T * 2.6);
+      g.addColorStop(0, 'rgba(255,250,200,0.08)');
+      g.addColorStop(0.01, 'rgba(8,8,16,0)');
+      g.addColorStop(1, `rgba(8,8,16,${0.88 * fade})`);
+      ctx.fillStyle = g;
       ctx.fillRect(bx, by, BW, BH);
+      for (const f of s.flames) {
+        ctx.fillStyle = 'rgba(255,140,40,0.35)';
+        ctx.fillRect(bx + f.x * T, by + f.y * T, T, T);
+      }
+      // cada jugador tiene una lucecita para no perderse
+      for (const d of list) {
+        if (!d.p.alive) continue;
+        ctx.fillStyle = `rgba(255,240,180,${0.18 * fade})`;
+        ctx.beginPath();
+        ctx.arc(bx + (d.x + 0.5) * T, by + (d.y + 0.5) * T, T * 0.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
     }
+    if (evOn(s, 'slowmo')) {
+      this.fillPlayable(s, 'rgba(120,200,255,0.12)');
+    }
+    if (evOn(s, 'paralysis')) this.fillPlayable(s, 'rgba(255,240,120,0.12)');
+    if (evOn(s, 'truce')) this.fillPlayable(s, 'rgba(255,255,255,0.10)');
     if (evOn(s, 'invert')) {
       ctx.strokeStyle = `rgba(255,122,216,${0.5 + 0.4 * Math.sin(v.now / 120)})`;
       ctx.lineWidth = 5;
       ctx.strokeRect(bx + 2, by + 2, BW - 4, BH - 4);
     }
-    if (ev && ev.kind === 'wind' && evOn(s, 'wind')) {
+    if (ev && (ev.kind === 'wind' || ev.kind === 'tilt') && evOn(s, ev.kind)) {
       if (this.wind.length < 40) this.wind.push({ x: Math.random() * W, y: Math.random() * H, l: 0.5 + Math.random() });
       const dx = DX[ev.dir];
       const dy = DY[ev.dir];
@@ -789,8 +1078,7 @@ export class Renderer {
       ctx.stroke();
     } else this.wind.length = 0;
     if (this.flash > 0.01) {
-      ctx.fillStyle = `rgba(255,255,255,${this.flash * 0.7})`;
-      ctx.fillRect(bx, by, BW, BH);
+      this.fillPlayable(s, `rgba(255,255,255,${this.flash * 0.7})`);
       this.flash *= 0.85;
     }
     if (!ev) return;
