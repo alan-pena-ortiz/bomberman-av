@@ -266,8 +266,9 @@ class LocalSession implements Session {
   }
 }
 
-/** Colchón de interpolación para los demás jugadores (≈100 ms). */
-const INTERP_TICKS = 6;
+/** Diagnóstico de red; se ve en pantalla con ?debug=1 en la URL. */
+export const netStats = { ping: 0, buffer: 0, underruns: 0, corrections: 0, corrDist: 0, frames: 0 };
+(window as unknown as { netStats: typeof netStats }).netStats = netStats;
 
 class OnlineSession implements Session {
   meId: number;
@@ -277,7 +278,13 @@ class OnlineSession implements Session {
   private prev: GameState | null = null;
   private currAt = 0;
   private buf: { tick: number; pos: Map<number, Pos> }[] = [];
-  private offset: number | null = null; // reloj: ms locales − tick × TICK_MS
+  /** Retrasos recientes de llegada (ms locales − tick × TICK_MS) para medir el jitter. */
+  private delays: { at: number; d: number }[] = [];
+  /** Se dibuja a los demás en el tick (ahora − renderOffset) / TICK_MS; se ajusta suave. */
+  private renderOffset: number | null = null;
+  private targetOffset = 0;
+  private lastView = 0;
+  private sentAt = new Map<number, number>();
   private seq = 0;
   private pending: { seq: number; dir: number }[] = [];
   private pred: Player | null = null;
@@ -293,7 +300,9 @@ class OnlineSession implements Session {
     this.round = r;
     this.curr = this.prev = null;
     this.buf = [];
-    this.offset = null;
+    this.delays = [];
+    this.renderOffset = null;
+    this.sentAt.clear();
     this.pending = [];
     this.pred = this.predPrev = null;
     this.corr = { x: 0, y: 0 };
@@ -302,27 +311,42 @@ class OnlineSession implements Session {
 
   onState(w: WireState): void {
     const s = decodeState(w);
+    if (this.curr && s.tick <= this.curr.tick) return; // nunca retroceder a un snapshot viejo
     const now = performance.now();
     this.prev = this.curr;
     this.curr = s;
     this.currAt = now;
     playEvents(s.events);
 
-    // Reloj del servidor: nos quedamos con el menor retraso visto y aceptamos subidas poco a poco.
-    const est = now - s.tick * TICK_MS;
-    this.offset = this.offset === null || est < this.offset ? est : this.offset + (est - this.offset) * 0.02;
+    // Búfer adaptable: se mide cuánto varía la llegada de los snapshots en los últimos 3 s
+    // (en Wi-Fi el iPhone los recibe en ráfagas) y se dibuja a los demás con el retraso justo
+    // para que casi siempre haya un snapshot siguiente hacia el cual interpolar.
+    this.delays.push({ at: now, d: now - s.tick * TICK_MS });
+    while (this.delays.length > 1 && now - this.delays[0].at > 3000) this.delays.shift();
+    const ds = this.delays.map((e) => e.d).sort((a, b) => a - b);
+    const p95 = ds[Math.floor((ds.length - 1) * 0.95)];
+    this.targetOffset = p95 + SNAPSHOT_EVERY * TICK_MS + 10;
+    netStats.buffer = Math.round(this.targetOffset - ds[0]);
     this.buf.push({ tick: s.tick, pos: new Map(s.players.filter((p) => p.alive).map((p) => [p.id, { x: p.x, y: p.y }])) });
     if (this.buf.length > 40) this.buf.shift();
 
     // Reconciliar la predicción propia con lo que dice el servidor.
     const me = s.players.find((p) => p.id === this.meId);
     if (me && me.alive && s.phase === 'play') {
+      const sent = this.sentAt.get(me.ack);
+      if (sent !== undefined) netStats.ping = Math.round(netStats.ping ? netStats.ping * 0.8 + (now - sent) * 0.2 : now - sent);
+      for (const k of this.sentAt.keys()) if (k <= me.ack) this.sentAt.delete(k);
       this.pending = this.pending.filter((i) => i.seq > me.ack);
       const p = { ...me };
       if (p.stun === 0) for (const i of this.pending) if (i.dir) movePlayer(s, p, i.dir, false);
       const old = this.pred;
       if (old && near(old, p)) {
         // el salto de la corrección se reparte en varios frames
+        const err = Math.abs(old.x - p.x) + Math.abs(old.y - p.y);
+        if (err > 0.01) {
+          netStats.corrections++;
+          netStats.corrDist += err;
+        }
         this.corr.x += old.x - p.x;
         this.corr.y += old.y - p.y;
       } else this.corr = { x: 0, y: 0 };
@@ -341,6 +365,7 @@ class OnlineSession implements Session {
     this.seq++;
     net.send({ t: 'i', s: this.seq, d: input.dir, b: input.bomb ? 1 : 0, a: input.ability ? 1 : 0 });
     this.pending.push({ seq: this.seq, dir: input.dir });
+    if (this.seq % 10 === 0) this.sentAt.set(this.seq, performance.now());
     if (this.pending.length > 120) this.pending.shift();
     const p = this.pred;
     if (!p) return;
@@ -362,7 +387,14 @@ class OnlineSession implements Session {
     const a = buf[i];
     const b = buf[i + 1];
     const pa = a.pos.get(id);
-    if (!b) return pa ?? null;
+    if (!b) {
+      // Se acabó el búfer: seguimos un poco en la misma dirección (máx. 3 ticks) para no congelarlo.
+      const z = buf[i - 1]?.pos.get(id);
+      if (!pa || !z || !near(z, pa) || rt <= a.tick) return pa ?? null;
+      if (z.x !== pa.x || z.y !== pa.y) netStats.underruns++;
+      const k = Math.min(rt - a.tick, 3) / (a.tick - buf[i - 1].tick);
+      return { x: pa.x + (pa.x - z.x) * k, y: pa.y + (pa.y - z.y) * k };
+    }
     const pb = b.pos.get(id);
     if (!pa || !pb || !near(pa, pb)) return pb ?? pa ?? null;
     const t = Math.max(0, Math.min(1, (rt - a.tick) / (b.tick - a.tick)));
@@ -370,7 +402,16 @@ class OnlineSession implements Session {
   }
 
   view(now: number, tickAlpha: number): FrameView {
-    const rt = this.offset === null ? Infinity : (now - this.offset) / TICK_MS - INTERP_TICKS;
+    const dt = Math.min(100, now - this.lastView);
+    this.lastView = now;
+    netStats.frames++;
+    if (this.delays.length) {
+      const t = this.targetOffset;
+      if (this.renderOffset === null || Math.abs(t - this.renderOffset) > 300) this.renderOffset = t;
+      // ajuste gradual (±6% de velocidad) para que nadie dé saltos al cambiar el búfer
+      else this.renderOffset += Math.max(-0.06 * dt, Math.min(0.06 * dt, t - this.renderOffset));
+    }
+    const rt = this.renderOffset === null ? Infinity : (now - this.renderOffset) / TICK_MS;
     this.corr.x *= 0.8;
     this.corr.y *= 0.8;
     return {
@@ -671,6 +712,18 @@ syncMute();
 
 let acc = 0;
 let last = performance.now();
+
+if (new URLSearchParams(location.search).has('debug')) {
+  const el = document.createElement('div');
+  el.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:4px;z-index:99;font:600 11px/1.3 ui-monospace,monospace;color:#fff;background:rgba(0,0,0,.65);padding:3px 8px;border-radius:6px;pointer-events:none';
+  document.body.append(el);
+  let lastFrames = 0;
+  setInterval(() => {
+    const fps = netStats.frames - lastFrames;
+    lastFrames = netStats.frames;
+    el.textContent = `ping ${netStats.ping} ms · búfer ${netStats.buffer} ms · huecos ${netStats.underruns} · correc ${netStats.corrections} · fps ${fps}`;
+  }, 1000);
+}
 function frame(now: number): void {
   requestAnimationFrame(frame);
   const dt = now - last;

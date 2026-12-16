@@ -1,9 +1,19 @@
 import { TICK_MS, MAX_PLAYERS, WINS_TO_MATCH, NONE, SNAPSHOT_EVERY } from '../shared/constants.ts';
 import { CHAR_IDS, type CharId } from '../shared/characters.ts';
-import { createGame, step } from '../shared/game.ts';
+import { createGame, movePlayer, step } from '../shared/game.ts';
 import { botInput, createBrain, type Brain } from '../shared/bot.ts';
 import { encodeState, type RoomMember, type ServerMsg } from '../shared/protocol.ts';
 import type { GameEvent, GameState, Input } from '../shared/types.ts';
+
+/**
+ * Entradas de cada jugador: se aplican todas, una por tick y en orden, igual que las aplica
+ * la predicción del cliente; así el servidor termina exactamente donde el cliente predijo.
+ * Se deja un pequeño colchón (TARGET_QUEUE) para absorber el jitter de la red; si se junta
+ * más, se aplica una entrada extra por tick hasta alcanzarlo. Solo se descartan si el
+ * atraso pasa de MAX_QUEUE (medio segundo).
+ */
+const TARGET_QUEUE = 2;
+const MAX_QUEUE = 30;
 
 interface QueuedInput { seq: number; dir: number; bomb: boolean; ability: boolean }
 
@@ -146,8 +156,8 @@ export class Room {
     const m = this.members.find((m) => m.id === id);
     if (!m || m.bot) return;
     m.queue.push({ seq, dir, bomb, ability });
-    // Si el cliente va adelantado, descartamos entradas viejas sin perder bombas ni habilidades.
-    while (m.queue.length > 4) {
+    // Atraso excesivo: descartamos las más viejas sin perder bombas ni habilidades.
+    while (m.queue.length > MAX_QUEUE) {
       const old = m.queue.shift()!;
       m.queue[0].bomb ||= old.bomb;
       m.queue[0].ability ||= old.ability;
@@ -183,12 +193,21 @@ export class Room {
       const p = g.players.find((p) => p.id === m.id);
       if (!p) continue;
       if (m.bot) { inputs[m.id] = botInput(g, p, m.brain!); continue; }
-      const next = m.queue.shift();
+      let next = m.queue.shift();
+      if (next && m.queue.length > TARGET_QUEUE && !next.bomb && !next.ability) {
+        // ponerse al día: esta entrada se aplica ya y en el tick se usa la siguiente
+        if (p.alive && p.stun === 0 && next.dir !== NONE) {
+          p.facing = next.dir;
+          movePlayer(g, p, next.dir, true);
+        }
+        m.ack = next.seq;
+        next = m.queue.shift()!;
+      }
       if (next) {
         m.lastDir = next.dir;
         m.ack = next.seq;
         inputs[m.id] = { dir: next.dir, bomb: next.bomb, ability: next.ability };
-      } else inputs[m.id] = { dir: m.lastDir, bomb: false, ability: false };
+      } else inputs[m.id] = { dir: NONE, bomb: false, ability: false }; // sin datos: no se adivina
     }
     step(g, inputs);
     this.events.push(...g.events);
