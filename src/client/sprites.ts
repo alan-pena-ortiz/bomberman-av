@@ -1,5 +1,4 @@
-import { PU_ART, type PixelArt } from './pixeldata.ts';
-import { charPixels, SIZE } from './chars.ts';
+import { CHAR_ART, PU_ART, type PixelArt } from './pixeldata.ts';
 import type { CharId } from '../shared/characters.ts';
 
 function canvas(w: number, h: number): HTMLCanvasElement {
@@ -29,16 +28,7 @@ export function charSprite(id: CharId, flip = false): HTMLCanvasElement {
   const key = id + (flip ? '-f' : '');
   let c = charCache.get(key);
   if (!c) {
-    c = canvas(SIZE, SIZE);
-    const ctx = c.getContext('2d')!;
-    const px = charPixels(id);
-    for (let i = 0; i < px.length; i++) {
-      const col = px[i];
-      if (!col) continue;
-      const x = i % SIZE;
-      ctx.fillStyle = col;
-      ctx.fillRect(flip ? SIZE - 1 - x : x, Math.floor(i / SIZE), 1, 1);
-    }
+    c = paint(CHAR_ART[id], flip);
     charCache.set(key, c);
   }
   return c;

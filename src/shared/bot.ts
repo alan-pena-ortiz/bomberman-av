@@ -152,13 +152,13 @@ export function botInput(s: GameState, p: Player, brain: Brain): Input {
     for (let t = 0; t < W * H; t++) if (r.dist[t] > 0 && isSafe(dg, t) && (best < 0 || r.dist[t] < r.dist[best])) best = t;
     if (best >= 0) {
       out.dir = dirToward(p, r.first[best]);
-      if (p.cd === 0 && p.char === 'tiko') out.ability = true; // correr con pánico
+      if (p.cd === 0 && p.char === 'courage') out.ability = true; // correr con pánico
       return out;
     }
     if (p.cd === 0) {
-      const escape = ['torti', 'glub', 'zum', 'lata', 'bruma', 'zigzag', 'tuerca', 'zaz', 'dino'];
+      const escape = ['ben', 'steven', 'blossom', 'skips', 'hfghost', 'grim', 'knd5', 'rigby', 'blue'];
       if (escape.includes(p.char)) out.ability = true;
-      const jump = p.char === 'pip' ? [2] : p.char === 'ardi' ? [3, 2] : p.char === 'toro' ? [3, 2, 1] : [];
+      const jump = p.char === 'finn' ? [2] : p.char === 'mordecai' ? [3, 2] : p.char === 'knd4' ? [3, 2, 1] : [];
       for (let d = 1; d <= 4 && !out.ability; d++) {
         for (const n of jump) {
           const tx = cx + DX[d] * n;
@@ -180,39 +180,39 @@ export function botInput(s: GameState, p: Player, brain: Brain): Input {
 
   // 2) Habilidades ofensivas / utilitarias.
   if (p.cd === 0 && rand(brain) < 0.05) {
-    if (p.char === 'chomp' && s.powerups.some((pu) => Math.hypot(pu.x - p.x, pu.y - p.y) <= 4)) {
+    if (p.char === 'chowder' && s.powerups.some((pu) => Math.hypot(pu.x - p.x, pu.y - p.y) <= 4)) {
       out.ability = true;
       return out;
     }
     let use = false;
     switch (p.char) {
-      case 'gomi':
-      case 'rolo':
+      case 'jake':
+      case 'gumball':
         use = myBombs < p.bombs && inLine(4);
         break;
-      case 'prisma':
+      case 'knd3':
         use = inLine(4);
         break;
-      case 'ulu':
+      case 'mandy':
         use = enemies.some((o) => dist(o) <= 3);
         break;
-      case 'palomo':
+      case 'knd2':
         use = enemies.some((o) => dist(o) <= 5);
         break;
-      case 'mecha':
+      case 'knd1':
         use = s.bombs.some((b) => b.owner === p.id && enemies.some((o) => Math.hypot(o.x - b.x, o.y - b.y) <= p.fire)) &&
           !s.bombs.some((b) => b.owner === p.id && blastTiles(s, b).includes(here));
         break;
-      case 'cami':
+      case 'jerry':
         use = enemies.some((o) => dist(o) <= 4);
         break;
-      case 'luki':
+      case 'scooby':
         use = true;
         break;
-      case 'roco':
+      case 'buttercup':
         use = tileAt(s, cx + DX[f], cy + DY[f]) === T_BLOCK;
         break;
-      case 'nevado': {
+      case 'shaggy': {
         let n = 0;
         for (let oy = -1; oy <= 1; oy++) for (let ox = -1; ox <= 1; ox++) if (tileAt(s, cx + ox, cy + oy) === T_BLOCK) n++;
         use = n >= 2;
@@ -229,7 +229,7 @@ export function botInput(s: GameState, p: Player, brain: Brain): Input {
   if (centered && myBombs < p.bombs && !bombAt(s, cx, cy) && rand(brain) < brain.aggression) {
     const hitsEnemy = enemyInBlast(s, p, cx, cy);
     if ((hitsEnemy || nextToBlock(s, cx, cy))) {
-      const quick = p.char === 'volt' && hitsEnemy && p.cd === 0;
+      const quick = p.char === 'dexter' && hitsEnemy && p.cd === 0;
       if (canEscape(s, p, cx, cy, quick ? QUICK_FUSE_TICKS : FUSE_TICKS)) {
         if (quick) out.ability = true;
         else out.bomb = true;

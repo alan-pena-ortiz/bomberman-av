@@ -1,6 +1,6 @@
-# Kabum Party 💣
+# CN Bomber 💣
 
-Juego arcade de bombas online con 25 personajes originales, solo para uso interno (no se publica en ninguna tienda).
+Bomberman online con personajes de Cartoon Network, solo para uso interno (no se publica en ninguna tienda).
 Es una **PWA**: se abre en Safari del iPhone y se agrega a la pantalla de inicio. No necesita Mac ni cuenta de Apple Developer.
 
 ## Cómo jugar en el iPhone
@@ -25,35 +25,33 @@ En computadora: flechas/WASD, `Espacio` = bomba, `Shift` = habilidad.
 
 ## Personajes (25)
 
-Todos son originales de este juego.
-
-| Personaje | Qué es | Habilidad |
+| Personaje | Serie | Habilidad |
 |---|---|---|
-| Pip | Rana saltarina | Salta 2 casillas por encima de lo que sea |
-| Gomi | Blob de chicle | Deja una bomba hasta 3 casillas adelante |
-| Rolo | Armadillo | Bomba rodante |
-| Torti | Tortuga tímida | Caparazón: invulnerable 2.5 s |
-| Glub | Pez astronauta | Burbuja que aguanta una explosión |
-| Zum | Abeja veloz | Vuela sobre bloques y bombas |
-| Roco | Gólem de piedra | Rompe de un golpe hasta 2 bloques enfrente |
-| Volt | Robotito | Bomba que explota en menos de 1 s |
-| Chomp | Monstruo glotón | Se come el power-up más cercano |
-| Tiko | Conejo nervioso | Pánico: corre mucho más rápido 3 s |
-| Dino | Dinosaurio bebé | Berrinche: patea lejos las bombas que lo rodean |
-| Ulu | Búho hipnotista | Paraliza 1.5 s a quien esté cerca |
-| Zigzag | Mago aprendiz | Portal a un lugar seguro |
-| Cami | Camaleona | Camuflaje: casi invisible 4 s (los bots no la ven) |
-| Luki | Mapache ladrón | Botín: power-up al azar |
-| Nevado | Yeti | Rugido que rompe todos los bloques a su alrededor |
-| Mecha | Petardo con patas | Detona al instante todas sus bombas |
-| Palomo | Paloma piloto | Suelta una bomba extra sobre el rival más cercano |
-| Prisma | Unicornio | Rayo arcoíris que paraliza en línea recta |
-| Toro | Torito bravo | Embestida: se lanza 3 casillas |
-| Tuerca | Castor ingeniero | Desarma bombas enemigas cercanas |
-| Zaz | Zorro tramposo | Intercambia lugar con el rival más cercano |
-| Ardi | Ardilla voladora | Planea 3 casillas por encima de lo que sea |
-| Sir Lata | Caballero de hojalata | Armadura: invulnerable 3.5 s |
-| Bruma | Espíritu de niebla | Atraviesa bloques y bombas 3 s |
+| Finn | Hora de Aventura | Salta 2 casillas por encima de lo que sea |
+| Jake | Hora de Aventura | Deja una bomba hasta 3 casillas adelante |
+| Gumball | El increíble mundo de Gumball | Bomba rodante |
+| Ben | Ben 10 | Omnitrix: invulnerable 2.5 s |
+| Steven | Steven Universe | Burbuja que aguanta una explosión |
+| Bombón | Las Chicas Superpoderosas | Vuela sobre bloques y bombas |
+| Bellota | Las Chicas Superpoderosas | Rompe de un golpe hasta 2 bloques enfrente |
+| Dexter | El laboratorio de Dexter | Bomba que explota en menos de 1 s |
+| Chowder | Chowder | Se come el power-up más cercano |
+| Coraje | Coraje, el perro cobarde | Pánico: corre mucho más rápido 3 s |
+| Blue | La mansión Foster | Patea lejos las bombas que lo rodean |
+| Mandy | Billy y Mandy | Paraliza 1.5 s a quien esté cerca |
+| Puro Hueso | Billy y Mandy | Se teletransporta a un lugar seguro |
+| Jerry | Tom y Jerry | Casi invisible 4 s (los bots no lo ven) |
+| Scooby-Doo | Scooby-Doo | Scooby galleta: power-up al azar |
+| Shaggy | Scooby-Doo | Rompe todos los bloques a su alrededor |
+| Número 1 | KND | Detona al instante todas sus bombas |
+| Número 2 | KND | Suelta una bomba extra sobre el rival más cercano |
+| Número 3 | KND | Rayo que paraliza en línea recta |
+| Número 4 | KND | Embestida: se lanza 3 casillas |
+| Número 5 | KND | Desarma bombas enemigas cercanas |
+| Rigby | Un show más | Intercambia lugar con el rival más cercano |
+| Mordecai | Un show más | Planea 3 casillas por encima de lo que sea |
+| Skips | Un show más | Inmortal: invulnerable 3.5 s |
+| Fantasmín | Un show más | Atraviesa bloques y bombas 3 s |
 
 ## Desarrollo
 
@@ -66,10 +64,10 @@ npm run typecheck
 
 ### Arquitectura
 
-- `src/shared/`: motor de juego determinista (60 ticks/s), IA de bots y protocolo. Cliente y servidor usan el mismo código.
+- `src/shared/`: motor de juego determinista (20 ticks/s), IA de bots y protocolo. Cliente y servidor usan el mismo código.
 - `src/server/`: Node + WebSockets. El servidor es **autoritativo**: corre la simulación, maneja las salas con código y los bots.
-- `src/client/`: Canvas 2D. Sprites 32×32 dibujados en código con figuras simples (`chars.ts`), sonidos con WebAudio, controles táctiles y
-  predicción de tu propio movimiento e interpolación de los demás (para que se vea fluido a pesar de la latencia).
+- `src/client/`: Canvas 2D. Pixel art generado en código (`pixeldata.ts`), sonidos con WebAudio, controles táctiles y
+  predicción de tu propio movimiento en el cliente (para que responda rápido a pesar de la latencia).
 - `public/`: HTML, CSS, manifiesto PWA y service worker.
 
 ## Desplegar en Render

@@ -1,7 +1,7 @@
 {
-  "name": "Kabum Party",
-  "short_name": "Kabum",
-  "description": "Juego arcade de bombas online con personajes originales.",
+  "name": "CN Bomber",
+  "short_name": "CN Bomber",
+  "description": "Bomberman online con personajes de Cartoon Network.",
   "start_url": "./",
   "scope": "./",
   "display": "fullscreen",

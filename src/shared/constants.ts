@@ -9,7 +9,7 @@ export const SNAPSHOT_EVERY = 2;
 export const sec = (s: number): number => Math.round(s * TICK_RATE);
 
 export const FUSE_TICKS = sec(2.5);
-export const QUICK_FUSE_TICKS = sec(0.9); // Volt
+export const QUICK_FUSE_TICKS = sec(0.9); // Dexter
 export const FLAME_TICKS = sec(0.5);
 export const SLIDE_TICKS = sec(0.08); // una casilla cada 0.08 s al patear
 

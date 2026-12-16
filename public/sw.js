@@ -1,5 +1,5 @@
 // Red primero (para recibir actualizaciones al instante) con caché de respaldo para jugar vs bots sin conexión.
-const CACHE = 'kabum-__VERSION__';
+const CACHE = 'cn-bomber-__VERSION__';
 const ASSETS = ['./', 'index.html', 'style.css?v=__VERSION__', 'game.js?v=__VERSION__', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {

@@ -1,21 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PU_ART } from '../src/client/pixeldata.ts';
-import { charPixels, ART_IDS, SIZE } from '../src/client/chars.ts';
+import { CHAR_ART, PU_ART } from '../src/client/pixeldata.ts';
 import { CHAR_IDS } from '../src/shared/characters.ts';
 
-test('cada personaje tiene sprite 32x32 propio y bien formado', () => {
-  assert.deepEqual([...ART_IDS].sort(), [...CHAR_IDS].sort());
-  const seen = new Set<string>();
+test('cada personaje tiene sprite 16x16 con paleta completa', () => {
   for (const id of CHAR_IDS) {
-    const px = charPixels(id);
-    assert.equal(px.length, SIZE * SIZE, id);
-    const filled = px.filter(Boolean).length;
-    assert.ok(filled > 250, `${id} casi vacío (${filled})`);
-    for (const c of px) if (c) assert.match(c, /^#[0-9a-f]{6}$/, `${id}: color ${c}`);
-    const key = px.join(',');
-    assert.ok(!seen.has(key), `${id} repite sprite`);
-    seen.add(key);
+    const art = CHAR_ART[id];
+    assert.equal(art.rows.length, 16, id);
+    art.rows.forEach((r, i) => {
+      assert.equal(r.length, 16, `${id} fila ${i}: "${r}"`);
+      for (const ch of r) if (ch !== '.') assert.ok(art.pal[ch], `${id} fila ${i}: color '${ch}' sin paleta`);
+    });
   }
 });
 

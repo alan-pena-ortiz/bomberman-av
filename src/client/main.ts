@@ -20,7 +20,7 @@ const net = new Net();
 
 type Mode = 'home' | 'lobby' | 'game';
 let mode: Mode = 'home';
-let myChar: CharId = isCharId(localStorage.getItem('char')) ? (localStorage.getItem('char') as CharId) : 'pip';
+let myChar: CharId = isCharId(localStorage.getItem('char')) ? (localStorage.getItem('char') as CharId) : 'finn';
 let myId = 0;
 let room: Extract<ServerMsg, { t: 'room' }> | null = null;
 
@@ -127,7 +127,7 @@ function charInfo(el: HTMLElement, id: CharId): void {
   const t = document.createElement('div');
   t.innerHTML = `<b></b> <small></small><p><i></i> — <span></span></p>`;
   t.querySelector('b')!.textContent = c.name;
-  t.querySelector('small')!.textContent = c.kind;
+  t.querySelector('small')!.textContent = c.show;
   t.querySelector('i')!.textContent = c.ability;
   t.querySelector('span')!.textContent = c.desc;
   el.append(t);
@@ -179,7 +179,7 @@ interface Session {
 
 let session: Session | null = null;
 
-const BOT_NAMES = ['Bot Chispas', 'Bot Pepino', 'Bot Turbo', 'Bot Nacho', 'Bot Bolita', 'Bot Pancho'];
+const BOT_NAMES = ['Mojo Jojo', 'Rey Helado', 'Aku', 'Vilgax', 'Mandark', 'Él'];
 
 class LocalSession implements Session {
   meId = 1;
@@ -640,9 +640,9 @@ $('btn-leave').onclick = () => {
 $('btn-share').onclick = async () => {
   if (!room) return;
   const url = `${location.origin}${location.pathname}?sala=${room.code}`;
-  const text = `¡Juega Kabum Party conmigo! Sala ${room.code}`;
+  const text = `¡Juega CN Bomber conmigo! Sala ${room.code}`;
   try {
-    if (navigator.share) await navigator.share({ title: 'Kabum Party', text, url });
+    if (navigator.share) await navigator.share({ title: 'CN Bomber', text, url });
     else {
       await navigator.clipboard.writeText(`${text}: ${url}`);
       toast('Link copiado 📋');

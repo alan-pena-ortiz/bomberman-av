@@ -12,7 +12,7 @@ canvas#game { position: fixed; inset: 0; touch-action: none; display: block; }
   padding: calc(env(safe-area-inset-top) + 12px) calc(env(safe-area-inset-right) + 12px) calc(env(safe-area-inset-bottom) + 12px) calc(env(safe-area-inset-left) + 12px); }
 .panel { width: 100%; max-width: 560px; margin: auto; background: rgba(42, 33, 80, 0.92); border: 3px solid var(--ink);
   border-radius: 18px; padding: 16px; box-shadow: 0 6px 0 var(--ink); }
-.logo { margin: 4px 0 12px; text-align: center; font: 900 38px/1 "Arial Black", system-ui, sans-serif; color: var(--accent);
+.logo { margin: 4px 0 12px; text-align: center; font: 900 44px/1 "Arial Black", system-ui, sans-serif; color: var(--accent);
   letter-spacing: 1px; text-shadow: 3px 3px 0 var(--ink), -1px -1px 0 var(--ink); }
 .logo span { color: #fff; background: #111; border-radius: 8px; padding: 0 8px; margin-right: 6px; text-shadow: none;
   box-shadow: inset 0 0 0 3px #fff; }
@@ -85,7 +85,7 @@ body.playing #ingame .corner { opacity: 0.85; }
 @media (max-height: 500px) and (orientation: landscape) {
   .panel { max-width: 760px; }
   .chars { max-height: 38vh; }
-  .logo { font-size: 28px; }
+  .logo { font-size: 32px; }
 }
 .score li b i { font-style: normal; }
 .score li b i.off { color: rgba(255, 255, 255, 0.22); }

@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Juego arcade de bombas online con personajes originales (uso interno).",
+  "description": "Bomberman online con personajes de Cartoon Network (uso interno).",
   "scripts": {
     "build": "node scripts/build.mjs",
     "start": "node dist/server.cjs",

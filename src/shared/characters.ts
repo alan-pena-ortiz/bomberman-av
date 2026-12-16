@@ -1,46 +1,51 @@
 export type CharId =
-  | 'pip' | 'gomi' | 'rolo' | 'torti' | 'glub' | 'zum' | 'roco' | 'volt'
-  | 'chomp' | 'tiko' | 'dino' | 'ulu' | 'zigzag' | 'cami' | 'luki' | 'nevado'
-  | 'mecha' | 'palomo' | 'prisma' | 'toro' | 'tuerca'
-  | 'zaz' | 'ardi' | 'lata' | 'bruma';
+  | 'finn' | 'jake' | 'gumball' | 'ben' | 'steven' | 'blossom' | 'dexter' | 'chowder'
+  | 'courage' | 'blue' | 'mandy' | 'buttercup' | 'grim' | 'jerry' | 'scooby' | 'shaggy'
+  | 'knd1' | 'knd2' | 'knd3' | 'knd4' | 'knd5'
+  | 'rigby' | 'mordecai' | 'skips' | 'hfghost';
 
 export interface CharDef {
   id: CharId;
   name: string;
-  /** Qué es (texto corto para la tarjeta). */
-  kind: string;
+  show: string;
   ability: string;
   desc: string;
   cooldown: number; // segundos
   color: string;
 }
 
+const AT = 'Hora de Aventura';
+const PPG = 'Las Chicas Superpoderosas';
+const BM = 'Las sombrías aventuras de Billy y Mandy';
+const KND = 'KND: Los chicos del barrio';
+const RS = 'Un show más';
+
 export const CHARACTERS: CharDef[] = [
-  { id: 'pip', name: 'Pip', kind: 'Rana saltarina', ability: 'Salto de rana', desc: 'Salta 2 casillas, por encima de lo que sea.', cooldown: 6, color: '#5fd35f' },
-  { id: 'gomi', name: 'Gomi', kind: 'Blob de chicle', ability: 'Brazo chicle', desc: 'Estira el brazo y deja una bomba hasta 3 casillas adelante.', cooldown: 8, color: '#ff8fc8' },
-  { id: 'rolo', name: 'Rolo', kind: 'Armadillo', ability: 'Bomba rodante', desc: 'Lanza una bomba que rueda hasta chocar.', cooldown: 8, color: '#c9a27a' },
-  { id: 'torti', name: 'Torti', kind: 'Tortuga tímida', ability: 'Caparazón', desc: 'Se mete al caparazón: invulnerable 2.5 s.', cooldown: 12, color: '#3fbf8f' },
-  { id: 'glub', name: 'Glub', kind: 'Pez astronauta', ability: 'Burbuja', desc: 'Escudo que aguanta una explosión (6 s).', cooldown: 16, color: '#ff9a3a' },
-  { id: 'zum', name: 'Zum', kind: 'Abeja veloz', ability: 'Vuelo', desc: 'Vuela sobre bloques y bombas 2.5 s.', cooldown: 10, color: '#ffd23f' },
-  { id: 'roco', name: 'Roco', kind: 'Gólem de piedra', ability: 'Puñetazo', desc: 'Rompe de un golpe hasta 2 bloques enfrente.', cooldown: 7, color: '#9aa0b0' },
-  { id: 'volt', name: 'Volt', kind: 'Robotito', ability: 'Bomba rápida', desc: 'Pone una bomba que explota en menos de 1 s.', cooldown: 6, color: '#4ad0ff' },
-  { id: 'chomp', name: 'Chomp', kind: 'Monstruo glotón', ability: '¡Ñam!', desc: 'Se come el power-up más cercano (hasta 4 casillas).', cooldown: 7, color: '#a35cff' },
-  { id: 'tiko', name: 'Tiko', kind: 'Conejo nervioso', ability: '¡Pánico!', desc: 'Corre aterrado: mucho más rápido por 3 s.', cooldown: 10, color: '#f0f0f8' },
-  { id: 'dino', name: 'Dino', kind: 'Dinosaurio bebé', ability: 'Berrinche', desc: 'Patea lejos todas las bombas que lo rodean.', cooldown: 6, color: '#ff8a3a' },
-  { id: 'ulu', name: 'Ulu', kind: 'Búho hipnotista', ability: 'Mirada hipnótica', desc: 'Paraliza 1.5 s a quien esté a 3 casillas.', cooldown: 13, color: '#b07ad8' },
-  { id: 'zigzag', name: 'Zigzag', kind: 'Mago aprendiz', ability: 'Portal', desc: 'Se teletransporta a un lugar seguro del mapa.', cooldown: 12, color: '#5a6aff' },
-  { id: 'cami', name: 'Cami', kind: 'Camaleona', ability: 'Camuflaje', desc: 'Se vuelve casi invisible 4 s (los bots no la ven).', cooldown: 13, color: '#8fe04a' },
-  { id: 'luki', name: 'Luki', kind: 'Mapache ladrón', ability: 'Botín', desc: 'Saca algo de su costal: gana un power-up al azar.', cooldown: 15, color: '#8a8a9a' },
-  { id: 'nevado', name: 'Nevado', kind: 'Yeti', ability: 'Rugido', desc: 'Ruge tan fuerte que rompe todos los bloques a su alrededor.', cooldown: 12, color: '#bfe8ff' },
-  { id: 'mecha', name: 'Mecha', kind: 'Petardo con patas', ability: 'Detonador', desc: 'Detona al instante todas sus bombas.', cooldown: 5, color: '#ff4a3a' },
-  { id: 'palomo', name: 'Palomo', kind: 'Paloma piloto', ability: 'Bombardeo aéreo', desc: 'Suelta una bomba extra sobre el rival más cercano (5 casillas).', cooldown: 13, color: '#8aa0c8' },
-  { id: 'prisma', name: 'Prisma', kind: 'Unicornio', ability: 'Rayo arcoíris', desc: 'Paraliza 2 s a los rivales en línea recta (4 casillas).', cooldown: 10, color: '#ffb8f0' },
-  { id: 'toro', name: 'Toro', kind: 'Torito bravo', ability: 'Embestida', desc: 'Se lanza hasta 3 casillas hacia adelante.', cooldown: 6, color: '#c0503a' },
-  { id: 'tuerca', name: 'Tuerca', kind: 'Castor ingeniero', ability: 'Desactivar', desc: 'Desarma las bombas enemigas a 2 casillas.', cooldown: 10, color: '#b87a3a' },
-  { id: 'zaz', name: 'Zaz', kind: 'Zorro tramposo', ability: 'Cambiazo', desc: 'Intercambia lugar con el rival más cercano.', cooldown: 15, color: '#ff7a1f' },
-  { id: 'ardi', name: 'Ardi', kind: 'Ardilla voladora', ability: 'Planeo', desc: 'Planea 3 casillas por encima de lo que sea.', cooldown: 7, color: '#c08a5a' },
-  { id: 'lata', name: 'Sir Lata', kind: 'Caballero de hojalata', ability: 'Armadura', desc: 'Invulnerable 3.5 s.', cooldown: 16, color: '#d0d8e8' },
-  { id: 'bruma', name: 'Bruma', kind: 'Espíritu de niebla', ability: 'Atravesar', desc: 'Atraviesa bloques y bombas 3 s.', cooldown: 11, color: '#9ae8e0' },
+  { id: 'finn', name: 'Finn', show: AT, ability: 'Salto heroico', desc: 'Salta 2 casillas, por encima de lo que sea.', cooldown: 6, color: '#4aa8ff' },
+  { id: 'jake', name: 'Jake', show: AT, ability: 'Brazo elástico', desc: 'Estira el brazo y deja una bomba hasta 3 casillas adelante.', cooldown: 8, color: '#f6b52f' },
+  { id: 'gumball', name: 'Gumball', show: 'El increíble mundo de Gumball', ability: 'Bomba rodante', desc: 'Lanza una bomba que rueda hasta chocar.', cooldown: 8, color: '#3fa6e8' },
+  { id: 'ben', name: 'Ben', show: 'Ben 10', ability: 'Omnitrix', desc: 'Se transforma: invulnerable 2.5 s.', cooldown: 12, color: '#39ff14' },
+  { id: 'steven', name: 'Steven', show: 'Steven Universe', ability: 'Burbuja', desc: 'Escudo que aguanta una explosión (6 s).', cooldown: 16, color: '#ff7aa8' },
+  { id: 'blossom', name: 'Bombón', show: PPG, ability: 'Vuelo', desc: 'Vuela sobre bloques y bombas 2.5 s.', cooldown: 10, color: '#f78fb3' },
+  { id: 'buttercup', name: 'Bellota', show: PPG, ability: 'Puño rudo', desc: 'Rompe de un golpe hasta 2 bloques enfrente.', cooldown: 7, color: '#53d46b' },
+  { id: 'dexter', name: 'Dexter', show: 'El laboratorio de Dexter', ability: 'Bomba rápida', desc: 'Pone una bomba que explota en menos de 1 s.', cooldown: 6, color: '#9b59ff' },
+  { id: 'chowder', name: 'Chowder', show: 'Chowder', ability: '¡Ñam!', desc: 'Se come el power-up más cercano (hasta 4 casillas).', cooldown: 7, color: '#c9a6e8' },
+  { id: 'courage', name: 'Coraje', show: 'Coraje, el perro cobarde', ability: '¡Pánico!', desc: 'Corre aterrado: mucho más rápido por 3 s.', cooldown: 10, color: '#f29ac2' },
+  { id: 'blue', name: 'Blue', show: 'La mansión Foster', ability: 'Berrinche', desc: 'Patea lejos todas las bombas que lo rodean.', cooldown: 6, color: '#3d8fe0' },
+  { id: 'mandy', name: 'Mandy', show: BM, ability: 'Mirada fulminante', desc: 'Paraliza 1.5 s a quien esté a 3 casillas.', cooldown: 13, color: '#ffe066' },
+  { id: 'grim', name: 'Puro Hueso', show: BM, ability: 'Portal', desc: 'Se teletransporta a un lugar seguro del mapa.', cooldown: 12, color: '#8a8aa8' },
+  { id: 'jerry', name: 'Jerry', show: 'Tom y Jerry', ability: 'Escondite', desc: 'Se vuelve casi invisible 4 s (los bots no lo ven).', cooldown: 13, color: '#c07a3a' },
+  { id: 'scooby', name: 'Scooby-Doo', show: 'Scooby-Doo', ability: 'Scooby galleta', desc: 'Se come una galleta: gana un power-up al azar.', cooldown: 15, color: '#b5762e' },
+  { id: 'shaggy', name: 'Shaggy', show: 'Scooby-Doo', ability: 'Poder oculto', desc: 'Usa el 1% de su poder: rompe todos los bloques a su alrededor.', cooldown: 12, color: '#7cbf3c' },
+  { id: 'knd1', name: 'Número 1', show: KND, ability: 'Orden de ataque', desc: 'Detona al instante todas sus bombas.', cooldown: 5, color: '#d63a3a' },
+  { id: 'knd2', name: 'Número 2', show: KND, ability: 'Bombardeo aéreo', desc: 'Suelta una bomba extra sobre el rival más cercano (5 casillas).', cooldown: 13, color: '#8a5a2a' },
+  { id: 'knd3', name: 'Número 3', show: KND, ability: 'Rayo arcoíris', desc: 'Paraliza 2 s a los rivales en línea recta (4 casillas).', cooldown: 10, color: '#5fd35f' },
+  { id: 'knd4', name: 'Número 4', show: KND, ability: 'Embestida', desc: 'Se lanza hasta 3 casillas hacia adelante.', cooldown: 6, color: '#ff8a1f' },
+  { id: 'knd5', name: 'Número 5', show: KND, ability: 'Desactivar', desc: 'Desarma las bombas enemigas a 2 casillas.', cooldown: 10, color: '#3a6fd8' },
+  { id: 'rigby', name: 'Rigby', show: RS, ability: 'Cambiazo', desc: 'Intercambia lugar con el rival más cercano.', cooldown: 15, color: '#8a6a4a' },
+  { id: 'mordecai', name: 'Mordecai', show: RS, ability: 'Planeo', desc: 'Planea 3 casillas por encima de lo que sea.', cooldown: 7, color: '#4a8fe8' },
+  { id: 'skips', name: 'Skips', show: RS, ability: 'Inmortal', desc: 'Invulnerable 3.5 s.', cooldown: 16, color: '#e0e0ec' },
+  { id: 'hfghost', name: 'Fantasmín', show: RS, ability: 'Fantasma', desc: 'Atraviesa bloques y bombas 3 s.', cooldown: 11, color: '#d8d8ee' },
 ];
 
 export const CHAR_IDS: CharId[] = CHARACTERS.map((c) => c.id);

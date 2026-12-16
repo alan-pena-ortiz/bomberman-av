@@ -21,7 +21,7 @@ export interface Member {
   online: boolean;
 }
 
-const BOT_NAMES = ['Bot Chispas', 'Bot Pepino', 'Bot Turbo', 'Bot Nacho', 'Bot Bolita', 'Bot Mecha', 'Bot Pancho', 'Bot Tuti'];
+const BOT_NAMES = ['Mojo Jojo', 'Rey Helado', 'Aku', 'Él', 'Vilgax', 'Mandark', 'Jasper', 'Darwin?'];
 
 export class Room {
   code: string;
@@ -118,7 +118,7 @@ export class Room {
     const id = this.nextBotId--;
     const taken = new Set(this.members.map((m) => m.char));
     const free = CHAR_IDS.filter((c) => !taken.has(c));
-    const char = free[Math.floor(Math.random() * free.length)] ?? 'pip';
+    const char = free[Math.floor(Math.random() * free.length)] ?? 'finn';
     const usedNames = new Set(this.members.map((m) => m.name));
     const name = BOT_NAMES.find((n) => !usedNames.has(n)) ?? 'Bot';
     this.members.push({ id, name, char, bot: true, wins: 0, send: null, queue: [], lastDir: NONE, ack: 0, brain: createBrain(Math.random() * 1e9), online: true });
