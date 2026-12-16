@@ -433,6 +433,27 @@ class OnlineSession implements Session {
   }
 }
 
+/** Avisa a todos cuando alguien entra, sale, pierde la conexión o vuelve. */
+function announceChanges(before: Extract<ServerMsg, { t: 'room' }>, after: Extract<ServerMsg, { t: 'room' }>): void {
+  const prev = new Map(before.members.map((x) => [x.id, x]));
+  const now = new Map(after.members.map((x) => [x.id, x]));
+  const msgs: string[] = [];
+  for (const [id, x] of prev) {
+    if (x.bot || id === myId) continue;
+    const y = now.get(id);
+    if (!y) msgs.push(`👋 ${x.name} salió de la sala`);
+    else if (x.online && !y.online) msgs.push(`📴 ${x.name} perdió la conexión…`);
+    else if (!x.online && y.online) msgs.push(`✅ ${x.name} volvió`);
+  }
+  for (const [id, y] of now) if (!prev.has(id) && !y.bot && id !== myId) msgs.push(`🙌 ${y.name} se unió`);
+  const oldHost = before.members.find((x) => x.host)?.id;
+  const newHost = after.members.find((x) => x.host);
+  if (newHost && oldHost !== undefined && newHost.id !== oldHost) {
+    msgs.push(newHost.id === myId ? '👑 Ahora tú eres el anfitrión' : `👑 ${newHost.name} ahora es el anfitrión`);
+  }
+  if (msgs.length) toast(msgs.join(' · '), 3200);
+}
+
 // ---------------------------------------------------------------- reconexión
 // iOS suspende Safari (y corta el WebSocket) al cambiar de app, p. ej. para mandar la invitación.
 // El servidor guarda el lugar (10 min en el lobby, 2 en partida); aquí nos reconectamos solos y
@@ -597,6 +618,7 @@ net.onMsg = (m: ServerMsg) => {
       break;
     case 'room': {
       const wasPlaying = mode === 'game';
+      if (room && room.code === m.code) announceChanges(room, m);
       room = m;
       saveSession();
       if (m.status === 'lobby') {

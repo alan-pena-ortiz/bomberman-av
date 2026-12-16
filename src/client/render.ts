@@ -53,20 +53,6 @@ function readInsets() {
   };
 }
 
-/** Botones de la derecha: bomba grande y habilidad arriba a su izquierda, centrados en cy. */
-function buttonCluster(right: number, cy: number, rb: number, maxBottom: number): { bomb: Circle; abil: Circle } {
-  const ra = Math.round(rb * 0.68);
-  const D = rb + ra + 12;
-  const ang = (215 * Math.PI) / 180;
-  const dx = Math.cos(ang) * D;
-  const dy = Math.sin(ang) * D;
-  const bx = right - rb;
-  // el centro visual del grupo (de la parte alta de la habilidad a la baja de la bomba) queda en cy
-  // sin salirse por abajo (barra de inicio del iPhone)
-  const by = Math.min(cy - (dy - ra + rb) / 2, maxBottom - rb - 4);
-  return { bomb: { x: bx, y: by, r: rb }, abil: { x: bx + dx, y: by + dy, r: ra } };
-}
-
 export function computeLayout(w: number, h: number): Layout {
   const ins = readInsets();
   const landscape = w > h;
@@ -79,39 +65,41 @@ export function computeLayout(w: number, h: number): Layout {
     const by = Math.round(ins.t + (h - ins.t - ins.b - bh) / 2);
     const leftW = bx - ins.l;
     const rightW = w - ins.r - (bx + bw);
-    const joyR = Math.max(40, Math.min(56, leftW * 0.3));
-    const cy = h - ins.b - Math.max(joyR, 50) - 22;
-    const rb = Math.max(36, Math.min(54, rightW * 0.28));
-    const { bomb, abil } = buttonCluster(w - ins.r - 18, cy, rb, h - ins.b - 8);
-    const hudTop = by;
+    // Simétrico: joystick y bomba del mismo tamaño, a la misma altura y centrados en su columna.
+    const R = Math.max(38, Math.min(54, Math.min(leftW, rightW) * 0.3));
+    const cy = h - ins.b - R - 16;
+    const ra = Math.round(R * 0.7);
+    const bombX = bx + bw + rightW / 2;
     return {
       w, h, T, bx, by, landscape,
-      hud: { x: ins.l + 8, y: hudTop, w: leftW - 16, h: Math.max(60, cy - joyR - 18 - hudTop) },
+      hud: { x: ins.l + 8, y: by, w: leftW - 16, h: Math.max(60, cy - R - 16 - by) },
       joy: { x: ins.l + leftW / 2, y: cy },
-      joyR,
-      bomb, abil,
+      joyR: R,
+      bomb: { x: bombX, y: cy, r: R },
+      abil: { x: bombX, y: cy - R - ra - 30, r: ra },
     };
   }
-  // Vertical: HUD 2x2 arriba (a la izquierda de los botones de sonido/salir), tablero, reloj y controles.
+  // Vertical: HUD 2x2 arriba, tablero, reloj y una fila simétrica de controles:
+  // joystick a la izquierda, habilidad al centro y bomba a la derecha, todos a la misma altura.
   const hudH = 2 * 42 + 4 + 8;
-  const T = Math.max(8, Math.floor(Math.min((w - ins.l - ins.r - 6) / W, (h - ins.t - ins.b - hudH - 24 - 210) / H)));
+  const T = Math.max(8, Math.floor(Math.min((w - ins.l - ins.r - 6) / W, (h - ins.t - ins.b - hudH - 24 - 190) / H)));
   const bw = T * W;
   const bh = T * H;
   const bx = Math.round((w - bw) / 2);
   const by = ins.t + hudH;
   const top = by + bh + 24;
   const bottom = h - ins.b;
-  const cy = Math.round((top + bottom) / 2);
   const room = bottom - top;
-  const joyR = Math.max(44, Math.min(64, room * 0.24));
-  const rb = Math.max(38, Math.min(56, room * 0.21));
-  const { bomb, abil } = buttonCluster(w - ins.r - 22, cy, rb, h - ins.b - 8);
+  const R = Math.max(42, Math.min(60, room * 0.24, (w - ins.l - ins.r) * 0.15));
+  const cy = Math.round(Math.min((top + bottom) / 2 + 10, bottom - R - 12));
+  const m = 22;
   return {
     w, h, T, bx, by, landscape,
     hud: { x: ins.l + 6, y: ins.t + 4, w: w - ins.l - ins.r - 112, h: hudH - 8 },
-    joy: { x: ins.l + 26 + joyR, y: cy },
-    joyR,
-    bomb, abil,
+    joy: { x: ins.l + m + R, y: cy },
+    joyR: R,
+    bomb: { x: w - ins.r - m - R, y: cy, r: R },
+    abil: { x: (ins.l + w - ins.r) / 2, y: cy, r: Math.round(R * 0.7) },
   };
 }
 

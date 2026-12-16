@@ -1,12 +1,23 @@
 import * as esbuild from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execSync } from 'node:child_process';
 import { iconPng } from './icons.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const out = path.join(root, 'dist');
 const pub = path.join(out, 'public');
 const version = Date.now().toString(36);
+// Commit para mostrar en el menú: Render lo da en RENDER_GIT_COMMIT; en local se lee de git.
+let commit = (process.env.RENDER_GIT_COMMIT ?? '').slice(0, 7);
+if (!commit) {
+  try {
+    commit = execSync('git rev-parse --short=7 HEAD', { cwd: path.resolve(import.meta.dirname, '..') }).toString().trim();
+  } catch {
+    commit = 'local';
+  }
+}
+const built = new Date().toLocaleString('es-MX', { timeZone: 'America/Mexico_City', dateStyle: 'medium', timeStyle: 'short' });
 
 fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(path.join(pub, 'icons'), { recursive: true });
@@ -34,9 +45,9 @@ await esbuild.build({
 for (const f of fs.readdirSync(path.join(root, 'public'))) {
   const src = path.join(root, 'public', f);
   const text = /\.(html|js|css|webmanifest)$/.test(f);
-  const data = text ? fs.readFileSync(src, 'utf8').replaceAll('__VERSION__', version) : fs.readFileSync(src);
+  const data = text ? fs.readFileSync(src, 'utf8').replaceAll('__VERSION__', version).replaceAll('__COMMIT__', commit).replaceAll('__BUILT__', built) : fs.readFileSync(src);
   fs.writeFileSync(path.join(pub, f), data);
 }
 for (const size of [180, 192, 512]) fs.writeFileSync(path.join(pub, 'icons', `icon-${size}.png`), iconPng(size));
 
-console.log(`Build ${version} listo en dist/`);
+console.log(`Build ${version} (${commit}) listo en dist/`);

@@ -32,7 +32,7 @@ export class Controls {
         this.view.bombDown = true;
         return;
       }
-      if (hit(L.abil, e.clientX, e.clientY)) {
+      if (hit(L.abil, e.clientX, e.clientY, 1.2)) {
         this.abilId = e.pointerId;
         this.abilQueued = true;
         this.view.abilDown = true;

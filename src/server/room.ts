@@ -83,7 +83,12 @@ export class Room {
     if (!m) return;
     this.members.splice(this.members.indexOf(m), 1);
     const p = this.game?.players.find((p) => p.id === id);
-    if (p && p.alive) { p.alive = false; p.deadAt = this.game!.tick; }
+    if (p) {
+      // quien sale queda fuera de la ronda (sin vidas) para que la ronda pueda terminar
+      if (p.alive) { p.alive = false; p.deadAt = this.game!.tick; }
+      p.lives = 0;
+      p.respawnAt = -1;
+    }
     if (this.hostId === id) this.hostId = this.humans[0]?.id ?? 0;
     if (!this.humans.length) {
       this.stop();

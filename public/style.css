@@ -49,6 +49,7 @@ input, select { font: 700 18px system-ui, sans-serif; border: 3px solid var(--in
 .btn:disabled { opacity: 0.45; }
 .tip { color: #c9c0ff; font-size: 14px; text-align: center; margin: 12px 0 0; }
 .tip.small { font-size: 12px; opacity: 0.8; }
+.version { margin: 10px 0 0; text-align: center; font: 600 11px ui-monospace, Menlo, monospace; color: #7d72b3; }
 
 .room-head { display: flex; justify-content: space-between; align-items: center; font-size: 18px; font-weight: 700; }
 .room-code { font: 900 34px "Arial Black", system-ui; color: var(--accent); letter-spacing: 4px; text-shadow: 2px 2px 0 var(--ink); }
