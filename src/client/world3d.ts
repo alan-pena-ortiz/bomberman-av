@@ -4,7 +4,7 @@ import {
   WebGLRenderer, Scene, PerspectiveCamera, HemisphereLight, DirectionalLight, PointLight, SpotLight, Object3D,
   Mesh, InstancedMesh, BoxGeometry, PlaneGeometry, SphereGeometry, CylinderGeometry, TorusGeometry,
   DodecahedronGeometry, RingGeometry, CircleGeometry, MeshLambertMaterial, MeshBasicMaterial, SpriteMaterial, Sprite,
-  CanvasTexture, NearestFilter, LinearFilter, SRGBColorSpace, Color, Vector3, Vector2, AdditiveBlending, Group, PCFShadowMap,
+  CanvasTexture, NearestFilter, LinearFilter, NearestMipmapLinearFilter, SRGBColorSpace, Color, Vector3, Vector2, AdditiveBlending, Group, PCFShadowMap,
   HalfFloatType, Points, PointsMaterial, BufferGeometry, BufferAttribute,
 } from 'three';
 import { EffectComposer, RenderPass, EffectPass, BloomEffect, VignetteEffect, ChromaticAberrationEffect } from 'postprocessing';
@@ -143,6 +143,13 @@ export class World3D {
   private fxPass: EffectPass;
   private chromaAmt = 0;
   private kick = 0; // zoom de impacto
+  /** Vista en primera persona (se activa desde fuera). */
+  fp = false;
+  /** Ángulo al que mira la cámara en primera persona (radianes, acumulado: no se envuelve). */
+  fpYaw = 0;
+  private yaw = 0;
+  private fpLive = false; // primera persona activa este cuadro (estoy vivo)
+  private fpPos = { x: 0, y: 0 };
   private boomLight = new PointLight(0xffb060, 0, 6, 1.3);
   private boomLightT = 0;
   private waves: { m: Mesh; at: number; big: boolean }[] = [];
@@ -302,9 +309,65 @@ export class World3D {
     }
   }
 
+  /** ¿Se está viendo en primera persona ahora mismo? */
+  get fpOn(): boolean {
+    return this.fpLive;
+  }
+
+  /** Ángulo actual (suavizado) de la cámara en primera persona. */
+  get fpAngle(): number {
+    return this.yaw;
+  }
+
+  /** Primera persona: cámara a la altura de los ojos de mi personaje, mirando a donde voy. */
+  private fpCamera(v: View, me: Player, shake: { x: number; y: number }, dtMs: number): void {
+    const pos = v.posOf?.(me) ?? me;
+    const moved = Math.abs(pos.x - this.fpPos.x) + Math.abs(pos.y - this.fpPos.y);
+    if (!this.fpLive || moved > 2) this.yaw = this.fpYaw; // recién activado o reaparecí: sin giro
+    this.fpPos = { x: pos.x, y: pos.y };
+    this.yaw += (this.fpYaw - this.yaw) * Math.min(1, (dtMs / 1000) * 14);
+    const walking = me.moving && me.stun === 0;
+    const bob = walking ? Math.sin(v.now / 105) * 0.028 : 0;
+    const lift = me.fly > 0 ? 0.45 : 0;
+    // un poco detrás del centro de la casilla para ver la bomba que acabo de poner a mis pies
+    const back = 0.22;
+    const fx = -Math.sin(this.yaw);
+    const fz = -Math.cos(this.yaw);
+    // campo de visión horizontal parecido en vertical y horizontal (sin ojo de pez)
+    const aspect = this.w / Math.max(1, this.h);
+    const vf = (2 * Math.atan(Math.tan((68 * Math.PI) / 360) / aspect) * 180) / Math.PI;
+    if (aspect < 1) {
+      // vertical: el horizonte un poco más arriba, para que los controles no tapen lo importante
+      this.cam.aspect = this.w / (this.h * 1.16);
+      this.cam.setViewOffset(this.w, this.h * 1.16, 0, this.h * 0.16, this.w, this.h);
+    } else {
+      this.cam.aspect = aspect;
+      this.cam.clearViewOffset();
+    }
+    this.cam.position.set(pos.x + 0.5 - fx * back, 0.62 + bob + lift, pos.y + 0.5 - fz * back);
+    const sway = me.stun > 0 ? Math.sin(v.now / 90) * 0.06 : 0;
+    this.cam.rotation.set(-0.2 + shake.y * 0.004, this.yaw + shake.x * 0.004, sway, 'YXZ');
+    this.cam.fov = Math.min(96, Math.max(58, vf)) - this.kick * 2.2;
+    this.cam.near = 0.05;
+    this.cam.far = 70;
+    this.cam.updateProjectionMatrix();
+  }
+
+  /** Cambios del escenario al entrar/salir de primera persona (muros altos, piso con mipmaps). */
+  private fpLook = false;
+  private setFpLook(on: boolean): void {
+    if (on === this.fpLook) return;
+    this.fpLook = on;
+    this.floorTex.minFilter = on ? NearestMipmapLinearFilter : NearestFilter;
+    this.floorTex.generateMipmaps = on;
+    this.floorTex.needsUpdate = true;
+    this.fitKey = '';
+  }
+
   /** Coordenadas del tablero (casillas; el centro de una es +0.5) a la pantalla. */
   project(x: number, z: number, h = 0): Proj {
     const p = this.v3.set(x, h, z).project(this.cam);
+    if (p.z > 1) return { x: -1e4, y: -1e4, s: 0 }; // detrás de la cámara (primera persona)
     const sx = ((p.x + 1) / 2) * this.w;
     const sy = ((1 - p.y) / 2) * this.h;
     const q = this.v3.set(x + 0.5, h, z).project(this.cam);
@@ -356,6 +419,7 @@ export class World3D {
 
   /** Rectángulo de pantalla que ocupa el tablero (para destellos y bordes). */
   screenRect(): { x: number; y: number; w: number; h: number } {
+    if (this.fpLive) return { x: 0, y: 0, w: this.w, h: this.h };
     const z = this.zoom;
     const a = this.project(z.x0, z.y0, 0);
     const b = this.project(z.x1 + 1, z.y1 + 1, 0);
@@ -434,11 +498,23 @@ export class World3D {
     this.adapt(dtMs);
     this.background(s.theme ?? 0);
     this.buildFloor(s);
-    this.fit(L);
     this.impacts(v, s, now);
-    this.cam.fov = 30 - this.kick;
-    this.cam.setViewOffset(this.w, this.h, this.offX + shake.x, this.offY + shake.y, this.w, this.h);
-    this.cam.updateProjectionMatrix();
+    const me = this.fp ? s.players.find((p) => p.id === v.meId && p.alive) : undefined;
+    const wasFp = this.fpLive;
+    this.fpLive = !!me;
+    if (me) this.fpCamera(v, me, shake, dtMs);
+    else {
+      if (wasFp) {
+        // al morir (o salir de la primera persona) vuelve la vista de arriba
+        this.fitKey = '';
+        this.cam.rotation.set(0, 0, 0);
+      }
+      this.fit(L);
+      this.cam.fov = 30 - this.kick;
+      this.cam.setViewOffset(this.w, this.h, this.offX + shake.x, this.offY + shake.y, this.w, this.h);
+      this.cam.updateProjectionMatrix();
+    }
+    this.setFpLook(this.fpLive);
     this.ambient(s, Math.min(0.05, dtMs / 1000), now);
 
     this.lights(v, s);
@@ -643,6 +719,9 @@ export class World3D {
     const pin = s.ev?.kind === 'pinata' && s.ev.tiles.length && g[s.ev.tiles[0]] === T_BLOCK ? s.ev.tiles[0] : -1;
     let nw = 0;
     let nb = 0;
+    // en primera persona los muros son más altos que los ojos: no se ve por encima (como un laberinto)
+    const wk = this.fpLive ? 1.75 : 1;
+    const bk = this.fpLive ? 1.3 : 1;
     for (let i = 0; i < g.length; i++) {
       const t = g[i];
       if (t !== T_WALL && t !== T_BLOCK) continue;
@@ -656,12 +735,12 @@ export class World3D {
         if (k >= 1) this.born.delete(i);
         else drop = (1 - k) * (1 - k) * 4;
       }
-      if (t === T_WALL) this.place(this.walls, nw++, x, WALL_H / 2 + drop, z);
+      if (t === T_WALL) this.place(this.walls, nw++, x, (WALL_H * wk) / 2 + drop, z, 1, wk, 1);
       else if (i === pin) {
         const sw = Math.sin(now / 250) * 0.06;
         this.pinata.position.set(x, BLOCK_H / 2 + 0.03 + Math.abs(sw), z);
         this.pinata.rotation.y = sw;
-      } else this.place(this.blocks, nb++, x, BLOCK_H / 2 + drop, z);
+      } else this.place(this.blocks, nb++, x, (BLOCK_H * bk) / 2 + drop, z, 1, bk, 1);
     }
     this.pinata.visible = pin >= 0;
     // bloques que se encogen al romperse
@@ -689,8 +768,10 @@ export class World3D {
     for (let i = 0; i < floor.length; i++) {
       if (floor[i] !== F_BUSH || s.grid[i] !== 0) continue;
       const sway = Math.sin(v.now / 500 + i) * 0.04;
-      const m = i === mine ? this.bushesMine : this.bushes;
-      this.place(m, i === mine ? b++ : a++, (i % W) + 0.5 + sway, 0.38, Math.floor(i / W) + 0.5, 1.05, 0.95, 1.05, i);
+      // en primera persona, los arbustos pegados a mí se ven translúcidos para no tapar toda la pantalla
+      const near = i === mine || (this.fpLive && !!mp && Math.abs((i % W) - mp.x) + Math.abs(Math.floor(i / W) - mp.y) < 1.6);
+      const m = near ? this.bushesMine : this.bushes;
+      this.place(m, near ? b++ : a++, (i % W) + 0.5 + sway, 0.38, Math.floor(i / W) + 0.5, 1.05, 0.95, 1.05, i);
     }
     this.bushes.count = a;
     this.bushesMine.count = b;
@@ -790,6 +871,8 @@ export class World3D {
       const k = (big ? 1.4 : 1) * pulse;
       o.g.position.set(x + 0.5, 0.36 * k, y + 0.5);
       o.g.scale.setScalar(k);
+      // primera persona: la bomba a mis pies taparía toda la pantalla (el radar y el aviso la muestran)
+      if (this.fpLive && Math.hypot(this.cam.position.x - (x + 0.5), this.cam.position.z - (y + 0.5)) < 0.75) o.g.visible = false;
       o.mat.color.setHex(frozen ? 0x5a9ad8 : 0x1d1d2b);
       o.mat.emissive.setHex(late && Math.floor(v.now / 80) % 2 ? 0x6a0a0a : 0x000000);
       (o.spark.material as MeshBasicMaterial).color.setHex(Math.floor(v.now / 60) % 2 ? 0xffd23f : 0xff6a00).multiplyScalar(4);
@@ -878,7 +961,7 @@ export class World3D {
    * se mete en el muro de atrás (antes se cortaban las cabezas). Lo que está delante lo sigue tapando.
    */
   private toCam(g: Object3D, spr: Object3D, lx: number, ly: number, lz: number, sx: number, sy: number): void {
-    const SHIFT = 0.8;
+    const SHIFT = this.fpLive ? 0 : 0.8;
     const c = this.cam.position;
     const wx = g.position.x + lx, wy = g.position.y + ly, wz = g.position.z + lz;
     const dx = c.x - wx, dy = c.y - wy, dz = c.z - wz;
@@ -924,6 +1007,10 @@ export class World3D {
         this.toCam(o.g, o.spr, 0, k * 1.2 + Math.sin(k * Math.PI) * 0.4, 0, 1.3 * (1 + k * 0.3), 1.3 * (1 + k * 0.3));
         o.blob.visible = o.ring.visible = o.shield.visible = o.aura.visible = false;
         for (const t of o.trail) t.visible = false;
+        continue;
+      }
+      if (this.fpLive && p.id === v.meId) {
+        o.g.visible = false; // en primera persona no me veo a mí mismo
         continue;
       }
       o.g.visible = true;

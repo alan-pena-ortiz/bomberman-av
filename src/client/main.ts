@@ -1,7 +1,7 @@
 import { TICK_MS, WINS_TO_MATCH, MAX_PLAYERS, SNAPSHOT_EVERY, sec } from '../shared/constants.ts';
 import { CHARACTERS, CHAR_IDS, getChar, isCharId, type CharId } from '../shared/characters.ts';
 import { createGame, step, movePlayer, NO_INPUT, GIFT_KINDS, GIFTS_PER_ROUND, canGift } from '../shared/game.ts';
-import { ITEM_NAMES, PU_HEART, W, SUDDEN_DEATH_TICK } from '../shared/constants.ts';
+import { ITEM_NAMES, PU_HEART, W, H, SUDDEN_DEATH_TICK, NONE, UP, DOWN, LEFT, RIGHT, DX, DY, F_VOID } from '../shared/constants.ts';
 import { randomMap } from '../shared/maps.ts';
 import { startEvent, EVENT_KINDS } from '../shared/events.ts';
 import type { MapEventKind } from '../shared/types.ts';
@@ -804,37 +804,106 @@ function load3d(): Promise<World3DCtor> {
   });
   return ctor3d;
 }
-const want3d = () => localStorage.getItem('mode3d') === '1';
-function sync3d(): void {
-  const on = want3d();
-  $('btn-3d').textContent = `🧊 Modo 3D: ${on ? 'Sí' : 'No'}`;
-  $('btn-3d-game').textContent = on ? '2D' : '3D';
+type ViewMode = '2d' | '3d' | 'fp';
+const viewMode = (): ViewMode => {
+  const m = localStorage.getItem('view');
+  if (m === '2d' || m === '3d' || m === 'fp') return m;
+  return localStorage.getItem('mode3d') === '1' ? '3d' : '2d'; // ajuste guardado de versiones anteriores
+};
+const VIEW_LABEL: Record<ViewMode, string> = { '2d': '🟦 Vista: 2D', '3d': '🧊 Vista: 3D', fp: '🎯 Vista: 1ª persona' };
+const NEXT_VIEW: Record<ViewMode, ViewMode> = { '2d': '3d', '3d': 'fp', fp: '2d' };
+const SHORT: Record<ViewMode, string> = { '2d': '2D', '3d': '3D', fp: '1P' };
+function syncView(): void {
+  const m = viewMode();
+  $('btn-3d').textContent = VIEW_LABEL[m];
+  $('btn-3d-game').textContent = SHORT[NEXT_VIEW[m]]; // el botón dice a qué vista cambias
 }
-async function set3d(on: boolean): Promise<void> {
-  localStorage.setItem('mode3d', on ? '1' : '0');
-  sync3d();
-  if (!on) {
+async function setView(m: ViewMode): Promise<void> {
+  localStorage.setItem('view', m);
+  localStorage.setItem('mode3d', m === '2d' ? '0' : '1');
+  syncView();
+  fpc.alive = false; // al entrar a primera persona, mira hacia el centro
+  if (m === '2d') {
     renderer.attach3d(null, null);
     return;
   }
-  if (renderer.is3d) return;
   try {
     if (!world3d) {
       const C = await load3d();
       world3d = new C($<HTMLCanvasElement>('game3d'));
     }
-    if (want3d()) renderer.attach3d(world3d, null); // el 3D pinta su propio fondo
+    if (viewMode() !== m) return;
+    world3d.fp = m === 'fp';
+    if (!renderer.is3d) renderer.attach3d(world3d, null); // el 3D pinta su propio fondo
+    if (m === 'fp') toast('🎯 Primera persona: ⬆️ avanzar · ⬇️ retroceder · ⬅️ ➡️ girar', 4200);
   } catch {
+    localStorage.setItem('view', '2d');
     localStorage.setItem('mode3d', '0');
-    sync3d();
+    syncView();
     toast('No se pudo activar el 3D en este dispositivo 😕');
   }
 }
 $('btn-3d').onclick = () => {
   sfx.click();
-  void set3d(!want3d());
+  void setView(NEXT_VIEW[viewMode()]);
 };
-$('btn-3d-game').onclick = () => void set3d(!want3d());
+$('btn-3d-game').onclick = () => void setView(NEXT_VIEW[viewMode()]);
+
+// --- Controles de primera persona: el joystick es relativo a donde miras ---
+const TURN_L: Record<number, number> = { [UP]: LEFT, [LEFT]: DOWN, [DOWN]: RIGHT, [RIGHT]: UP };
+const TURN_R: Record<number, number> = { [UP]: RIGHT, [RIGHT]: DOWN, [DOWN]: LEFT, [LEFT]: UP };
+const OPP: Record<number, number> = { [UP]: DOWN, [DOWN]: UP, [LEFT]: RIGHT, [RIGHT]: LEFT };
+const fpc = { face: UP, yaw: 0, last: NONE, repeatAt: 0, tick: -1, alive: false };
+/** Al aparecer: mirar hacia un pasillo libre, de preferencia hacia el centro del mapa. */
+function fpStartFace(s: GameState, p: Player): number {
+  let best = UP;
+  let bestScore = -Infinity;
+  for (const d of [UP, DOWN, LEFT, RIGHT]) {
+    const nx = Math.round(p.x) + DX[d];
+    const ny = Math.round(p.y) + DY[d];
+    const i = ny * W + nx;
+    const free = nx >= 0 && ny >= 0 && nx < W && ny < H && s.grid[i] === 0 && s.floor?.[i] !== F_VOID;
+    const score = (free ? 100 : 0) + DX[d] * (W / 2 - p.x) + DY[d] * (H / 2 - p.y);
+    if (score > bestScore) {
+      bestScore = score;
+      best = d;
+    }
+  }
+  return best;
+}
+function fpInput(inp: Input): Input {
+  const w3 = world3d;
+  if (!w3 || !w3.fp || !renderer.is3d || !session) return inp;
+  const s = session.curr;
+  const me = s?.players.find((p) => p.id === session!.meId);
+  if (!s || !me || !me.alive) {
+    fpc.alive = false;
+    fpc.last = NONE;
+    return inp;
+  }
+  if (!fpc.alive || s.tick < fpc.tick) {
+    // ronda nueva o reaparecí
+    fpc.face = fpStartFace(s, me);
+    fpc.yaw = { [UP]: 0, [LEFT]: Math.PI / 2, [DOWN]: Math.PI, [RIGHT]: -Math.PI / 2 }[fpc.face] ?? 0;
+  }
+  fpc.alive = true;
+  fpc.tick = s.tick;
+  const rel = inp.dir;
+  const now = performance.now();
+  let dir = NONE;
+  if (rel === LEFT || rel === RIGHT) {
+    // girar 90°; si mantienes, sigue girando
+    if (fpc.last !== rel || now >= fpc.repeatAt) {
+      fpc.repeatAt = now + (fpc.last === rel ? 330 : 460);
+      fpc.face = rel === LEFT ? TURN_L[fpc.face] : TURN_R[fpc.face];
+      fpc.yaw += rel === LEFT ? Math.PI / 2 : -Math.PI / 2;
+    }
+  } else if (rel === UP) dir = fpc.face;
+  else if (rel === DOWN) dir = OPP[fpc.face];
+  fpc.last = rel;
+  w3.fpYaw = fpc.yaw;
+  return { ...inp, dir };
+}
 const syncMusic = () => ($('btn-music').textContent = `🎵 Música: ${sfx.musicOn ? 'Sí' : 'No'}`);
 $('btn-music').onclick = () => {
   sfx.unlock();
@@ -843,8 +912,8 @@ $('btn-music').onclick = () => {
   sfx.click();
 };
 syncMusic();
-sync3d();
-if (want3d()) void set3d(true);
+syncView();
+if (viewMode() !== '2d') void setView(viewMode());
 
 // Cualquier toque revive el audio (iOS lo suspende al silenciar, cambiar de app, etc.).
 for (const ev of ['touchend', 'pointerup', 'keydown']) document.addEventListener(ev, () => sfx.unlock(), { capture: true, passive: true });
@@ -856,6 +925,10 @@ let acc = 0;
 let last = performance.now();
 
 if (new URLSearchParams(location.search).has('debug')) {
+  (window as unknown as { cnbDbg: () => unknown }).cnbDbg = () => {
+    const me = session?.curr?.players.find((p) => p.id === session!.meId);
+    return { me: me && { x: me.x, y: me.y, facing: me.facing, alive: me.alive }, fpc: { ...fpc }, bombs: session?.curr?.bombs.map((b) => [b.x, b.y]) };
+  };
   const el = document.createElement('div');
   el.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:4px;z-index:99;font:600 11px/1.3 ui-monospace,monospace;color:#fff;background:rgba(0,0,0,.65);padding:3px 8px;border-radius:6px;pointer-events:none';
   document.body.append(el);
@@ -932,7 +1005,7 @@ function frame(now: number): void {
     acc = Math.min(acc + dt, 250);
     while (acc >= TICK_MS) {
       acc -= TICK_MS;
-      session.update(controls.sample());
+      session.update(fpInput(controls.sample()));
     }
     const s = session.curr;
     updateGift(s);

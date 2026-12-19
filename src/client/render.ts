@@ -613,6 +613,7 @@ export class Renderer {
     this.shakeAmt *= Math.pow(0.0015, dt);
     w3.render(v, L, shake);
     this.overlay3d(v, s, w3);
+    if (w3.fpOn) this.radar(v, s, w3.fpAngle);
     this.boardTexts(v, s, info);
     this.eventBanner(s);
     this.drawHud(v);
@@ -634,6 +635,7 @@ export class Renderer {
     const prev = new Map((v.prev?.players ?? []).map((p) => [p.id, p]));
     for (const p of s.players) {
       if (!p.alive) continue;
+      if (w3.fpOn && p.id === v.meId) continue; // en primera persona mi cabeza está en la cámara
       let x = p.x;
       let y = p.y;
       const ext = v.posOf?.(p);
@@ -726,6 +728,114 @@ export class Renderer {
       ctx.fillStyle = `rgba(255,255,255,${this.flash * 0.6})`;
       ctx.fillRect(r.x - 10, r.y - 10, r.w + 20, r.h + 20);
       this.flash *= 0.85;
+    }
+  }
+
+  /**
+   * Primera persona: minimapa redondo que gira contigo (arriba = hacia donde miras), con muros, bloques,
+   * bombas, fuego, objetos, avisos de eventos y los demás jugadores.
+   */
+  private radar(v: View, s: GameState, yaw: number): void {
+    const { ctx } = this;
+    const L = this.layout;
+    const me = s.players.find((p) => p.id === v.meId);
+    if (!me) return;
+    const pos = v.posOf?.(me) ?? me;
+    const R = Math.round(Math.min(78, Math.max(52, Math.min(L.w, L.h) * 0.17)));
+    const cx = L.landscape ? L.w / 2 : L.bx + W * L.T - R - 8;
+    const cy = L.landscape ? R + 10 : L.by + R + 8;
+    const VIEW = 5.5; // casillas de radio
+    const k = R / VIEW;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, R, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(12, 10, 20, 0.72)';
+    ctx.fill();
+    ctx.clip();
+    ctx.translate(cx, cy);
+    ctx.rotate(yaw);
+    ctx.translate(-(pos.x + 0.5) * k, -(pos.y + 0.5) * k);
+    const floor = s.floor ?? [];
+    const x0 = Math.max(0, Math.floor(pos.x - VIEW - 2));
+    const x1 = Math.min(W - 1, Math.ceil(pos.x + VIEW + 2));
+    const y0 = Math.max(0, Math.floor(pos.y - VIEW - 2));
+    const y1 = Math.min(H - 1, Math.ceil(pos.y + VIEW + 2));
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const i = y * W + x;
+        if (floor[i] === F_VOID) continue;
+        const t = s.grid[i];
+        ctx.fillStyle = t === T_WALL ? '#8c8aa8' : t === T_BLOCK ? '#c0743c' : 'rgba(70, 90, 70, 0.55)';
+        ctx.fillRect(x * k, y * k, k + 0.5, k + 0.5);
+      }
+    }
+    const ev = s.ev;
+    if (ev && s.tick <= ev.boom && ev.boom > ev.at) {
+      ctx.fillStyle = `rgba(255, 50, 30, ${0.35 + 0.3 * Math.sin(v.now / 90)})`;
+      for (const t of ev.tiles) ctx.fillRect((t % W) * k, Math.floor(t / W) * k, k, k);
+    }
+    ctx.fillStyle = '#ff9a1f';
+    for (const f of s.flames) ctx.fillRect(f.x * k + 1, f.y * k + 1, k - 2, k - 2);
+    for (const pu of s.powerups) {
+      ctx.fillStyle = '#ffe36b';
+      ctx.fillRect((pu.x + 0.3) * k, (pu.y + 0.3) * k, k * 0.4, k * 0.4);
+    }
+    for (const b of s.bombs) {
+      ctx.fillStyle = b.fuse < sec(0.8) && Math.floor(v.now / 90) % 2 ? '#ff3b2f' : '#0b0b10';
+      ctx.beginPath();
+      ctx.arc((b.x + 0.5) * k, (b.y + 0.5) * k, k * 0.36, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+    for (const p of s.players) {
+      if (!p.alive || p.id === me.id) continue;
+      if (p.hide > 0) continue; // escondido en un arbusto o invisible
+      const pp = v.posOf?.(p) ?? p;
+      ctx.fillStyle = SLOT_COLORS[p.slot];
+      ctx.beginPath();
+      ctx.arc((pp.x + 0.5) * k, (pp.y + 0.5) * k, k * 0.42, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#14101c';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+    ctx.restore();
+    // yo: flecha fija al centro apuntando hacia arriba (hacia donde miro) y el cono de visión
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.09)';
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, R, -Math.PI / 2 - 0.62, -Math.PI / 2 + 0.62);
+    ctx.closePath();
+    ctx.fill();
+    const a = k * 0.55;
+    ctx.fillStyle = me.alive ? SLOT_COLORS[me.slot] : '#888';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(0, -a);
+    ctx.lineTo(a * 0.75, a * 0.7);
+    ctx.lineTo(0, a * 0.35);
+    ctx.lineTo(-a * 0.75, a * 0.7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, R, 0, Math.PI * 2);
+    ctx.stroke();
+    // la bomba a mis pies no se ve en primera persona: aviso bajo el radar
+    const under = s.bombs.find((b) => Math.abs(b.x - pos.x) < 0.6 && Math.abs(b.y - pos.y) < 0.6);
+    if (under && me.alive) {
+      const hot = under.fuse < sec(1);
+      ctx.globalAlpha = hot && Math.floor(v.now / 120) % 2 ? 0.55 : 1;
+      this.banner('💣 ¡Bomba a tus pies!', cx, cy + R + 14, 12, hot ? '#ff6a5a' : '#ffd23f');
+      ctx.globalAlpha = 1;
     }
   }
 
