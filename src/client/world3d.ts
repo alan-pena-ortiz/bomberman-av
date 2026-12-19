@@ -346,6 +346,10 @@ export class World3D {
       const k = Math.max((bb.x1 - bb.x0) / (rw * 0.98), (bb.y1 - bb.y0) / (rh * 0.98), 1 / 1.6);
       d *= k;
     }
+    // planos de recorte ajustados a la distancia real: más precisión de profundidad (evita parpadeos en iPhone)
+    this.cam.near = Math.max(1, d * 0.25);
+    this.cam.far = d * 2.5 + 20;
+    this.cam.updateProjectionMatrix();
     this.offX = (bb.x0 + bb.x1) / 2 - tx;
     this.offY = (bb.y0 + bb.y1) / 2 - ty;
   }
@@ -400,7 +404,7 @@ export class World3D {
           g.fillStyle = 'rgba(20,70,25,0.45)';
           g.fillRect(px, py, T, T);
         }
-        this.dummy.position.set(x + 0.5, -0.3, y + 0.5);
+        this.dummy.position.set(x + 0.5, -0.33, y + 0.5); // tapa 3 cm bajo el piso: evita z-fighting en GPUs móviles
         this.dummy.scale.set(1, 1, 1);
         this.dummy.rotation.set(0, 0, 0);
         this.dummy.updateMatrix();
