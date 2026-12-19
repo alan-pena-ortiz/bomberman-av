@@ -4,13 +4,15 @@ import {
   WebGLRenderer, Scene, PerspectiveCamera, HemisphereLight, DirectionalLight, PointLight, SpotLight, Object3D,
   Mesh, InstancedMesh, BoxGeometry, PlaneGeometry, SphereGeometry, CylinderGeometry, TorusGeometry,
   DodecahedronGeometry, RingGeometry, CircleGeometry, MeshLambertMaterial, MeshBasicMaterial, SpriteMaterial, Sprite,
-  CanvasTexture, NearestFilter, LinearFilter, SRGBColorSpace, Color, Vector3, AdditiveBlending, Group, PCFShadowMap,
+  CanvasTexture, NearestFilter, LinearFilter, SRGBColorSpace, Color, Vector3, Vector2, AdditiveBlending, Group, PCFShadowMap,
+  HalfFloatType, Points, PointsMaterial, BufferGeometry, BufferAttribute,
 } from 'three';
+import { EffectComposer, RenderPass, EffectPass, BloomEffect, VignetteEffect, ChromaticAberrationEffect } from 'postprocessing';
 import { W, H, SLOT_COLORS, T_WALL, T_BLOCK, F_ICE, F_MUD, F_BUSH, F_VOID, DX, DY, sec, TICK_RATE } from '../shared/constants.ts';
 import { evOn } from '../shared/events.ts';
 import type { GameState, Player } from '../shared/types.ts';
 import type { View, Layout } from './render.ts';
-import { charSprite, puSprite, themeTiles, THEME_INFO } from './sprites.ts';
+import { charSprite, puSprite, themeTiles, THEME_INFO, type Particle } from './sprites.ts';
 
 export interface Proj { x: number; y: number; s: number }
 
@@ -133,11 +135,29 @@ export class World3D {
   private tornado: Group;
   private glowTex: CanvasTexture;
   private blobTex: CanvasTexture;
+  // efectos (postprocesado y "jugo")
+  private composer: EffectComposer;
+  private bloom: BloomEffect;
+  private chroma: ChromaticAberrationEffect;
+  private chromaPass: EffectPass;
+  private fxPass: EffectPass;
+  private chromaAmt = 0;
+  private kick = 0; // zoom de impacto
+  private boomLight = new PointLight(0xffb060, 0, 6, 1.3);
+  private boomLightT = 0;
+  private waves: { m: Mesh; at: number; big: boolean }[] = [];
+  private lastTick = -1;
+  private juice = new Map<number, { born: number; hop: number; alive: boolean }>();
+  private amb: Points;
+  private ambPos: Float32Array;
+  private ambVel: Float32Array;
+  private ambKind: Particle | '' = '';
+  private bgKey = -1;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
-    this.gl = new WebGLRenderer({ canvas, alpha: true, antialias: (window.devicePixelRatio || 1) < 2, powerPreference: 'high-performance' });
-    this.gl.setClearColor(0x000000, 0);
+    this.gl = new WebGLRenderer({ canvas, antialias: false, stencil: false, powerPreference: 'high-performance' });
+    this.gl.setClearColor(0x1b1530, 1);
     this.gl.shadowMap.enabled = true;
     this.gl.shadowMap.type = PCFShadowMap;
 
@@ -152,7 +172,27 @@ export class World3D {
     sh.left = -11; sh.right = 11; sh.top = 11; sh.bottom = -11; sh.near = 1; sh.far = 40;
     this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 0.04;
-    sc.add(this.sun, this.sun.target, this.fireLight, this.meLight, this.spot, this.spot.target);
+    sc.add(this.sun, this.sun.target, this.fireLight, this.meLight, this.spot, this.spot.target, this.boomLight);
+
+    // postprocesado: brillo (bloom) en fuego/chispas/portales, aberración cromática en los golpes y viñeta
+    this.composer = new EffectComposer(this.gl, { frameBufferType: HalfFloatType });
+    this.composer.addPass(new RenderPass(sc, this.cam));
+    this.bloom = new BloomEffect({ luminanceThreshold: 1.25, luminanceSmoothing: 0.2, intensity: 1.35, mipmapBlur: true, radius: 0.72 });
+    this.fxPass = new EffectPass(this.cam, this.bloom, new VignetteEffect({ offset: 0.32, darkness: 0.55 }));
+    this.composer.addPass(this.fxPass);
+    this.chroma = new ChromaticAberrationEffect({ offset: new Vector2(0, 0), radialModulation: true, modulationOffset: 0.15 });
+    this.chromaPass = new EffectPass(this.cam, this.chroma);
+    this.composer.addPass(this.chromaPass);
+
+    // partículas del escenario (nieve, brasas, hojas…) flotando en 3D
+    const N = 170;
+    this.ambPos = new Float32Array(N * 3);
+    this.ambVel = new Float32Array(N * 3);
+    const geo = new BufferGeometry();
+    geo.setAttribute('position', new BufferAttribute(this.ambPos, 3));
+    this.amb = new Points(geo, new PointsMaterial({ size: 0.12, map: tex(radial('rgba(255,255,255,1)', 'rgba(255,255,255,0)'), true), transparent: true, depthWrite: false }));
+    this.amb.frustumCulled = false;
+    sc.add(this.amb);
 
     this.glowTex = tex(radial('rgba(255,230,140,0.9)', 'rgba(255,230,140,0)'), true);
     this.blobTex = tex(radial('rgba(0,0,0,0.55)', 'rgba(0,0,0,0)'), true);
@@ -186,8 +226,10 @@ export class World3D {
     this.bushesMine = new InstancedMesh(bushGeo, new MeshLambertMaterial({ color: 0x3aa848, flatShading: true, transparent: true, opacity: 0.4, depthWrite: false }), W * H);
     sc.add(this.bushes, this.bushesMine);
 
-    const fireOut = new MeshBasicMaterial({ color: 0xff5a1a, transparent: true, opacity: 0.85, blending: AdditiveBlending, depthWrite: false });
-    const fireIn = new MeshBasicMaterial({ color: 0xfff2b0, transparent: true, opacity: 0.95, depthWrite: false });
+    const fireOut = new MeshBasicMaterial({ transparent: true, opacity: 0.85, blending: AdditiveBlending, depthWrite: false, toneMapped: false });
+    fireOut.color.setRGB(3.2, 0.9, 0.18);
+    const fireIn = new MeshBasicMaterial({ transparent: true, opacity: 0.95, depthWrite: false, toneMapped: false });
+    fireIn.color.setRGB(3.4, 2.8, 1.5);
     this.flamesOut = new InstancedMesh(new BoxGeometry(1, 1, 1), fireOut, W * H);
     this.flamesIn = new InstancedMesh(new BoxGeometry(1, 1, 1), fireIn, W * H);
     this.flamesOut.renderOrder = 2;
@@ -228,6 +270,24 @@ export class World3D {
     this.fitKey = '';
   }
 
+  /** Fondo con el degradado del escenario. */
+  private background(theme: number): void {
+    if (theme === this.bgKey) return;
+    this.bgKey = theme;
+    const info = THEME_INFO[theme] ?? THEME_INFO[0];
+    const c = document.createElement('canvas');
+    c.width = 4;
+    c.height = 256;
+    const g = c.getContext('2d')!;
+    const gr = g.createLinearGradient(0, 0, 0, 256);
+    gr.addColorStop(0, info.bg);
+    gr.addColorStop(1, info.bg2);
+    g.fillStyle = gr;
+    g.fillRect(0, 0, 4, 256);
+    const t = tex(c, true);
+    this.scene.background = t;
+  }
+
   private applyQuality(): void {
     const pr = this.quality === 2 ? Math.min(2, this.dpr) : this.quality === 1 ? Math.min(1.5, this.dpr) : 1;
     this.gl.setPixelRatio(pr);
@@ -236,6 +296,10 @@ export class World3D {
     this.canvas.style.height = this.h + 'px';
     this.gl.shadowMap.enabled = this.quality > 0;
     this.sun.castShadow = this.quality > 0;
+    if (this.composer) {
+      this.composer.setSize(this.w, this.h, false);
+      this.chromaPass.enabled = this.quality === 2;
+    }
   }
 
   /** Coordenadas del tablero (casillas; el centro de una es +0.5) a la pantalla. */
@@ -364,10 +428,14 @@ export class World3D {
     const dtMs = this.lastNow ? now - this.lastNow : 16;
     this.lastNow = now;
     this.adapt(dtMs);
+    this.background(s.theme ?? 0);
     this.buildFloor(s);
     this.fit(L);
+    this.impacts(v, s, now);
+    this.cam.fov = 30 - this.kick;
     this.cam.setViewOffset(this.w, this.h, this.offX + shake.x, this.offY + shake.y, this.w, this.h);
     this.cam.updateProjectionMatrix();
+    this.ambient(s, Math.min(0.05, dtMs / 1000), now);
 
     this.lights(v, s);
     this.drawGrid(v, s);
@@ -378,7 +446,128 @@ export class World3D {
     this.drawFlames(v, s);
     this.drawPlayers(v, s);
     this.drawEvent(v, s);
-    this.gl.render(this.scene, this.cam);
+    this.drawWaves(now);
+    if (this.quality > 0) {
+      this.chroma.offset.set(this.chromaAmt, this.chromaAmt * 0.6);
+      this.composer.render(dtMs / 1000);
+    } else this.gl.render(this.scene, this.cam);
+  }
+
+  /** Explosiones: onda expansiva, destello de luz, aberración cromática y un zoom de golpe. */
+  private impacts(v: View, s: GameState, now: number): void {
+    const decay = 0.88;
+    this.chromaAmt *= decay;
+    this.kick *= 0.86;
+    this.boomLightT *= 0.86;
+    this.boomLight.intensity = this.boomLightT;
+    if (s.tick === this.lastTick) return;
+    if (s.tick < this.lastTick || this.lastTick < 0) {
+      // ronda nueva: todos aparecen con un rebote
+      this.juice.clear();
+      for (const p of s.players) this.juice.set(p.id, { born: now, hop: 0, alive: true });
+    }
+    this.lastTick = s.tick;
+    const booms = s.events.filter((e) => e.e === 'boom') as { x: number; y: number }[];
+    const big = booms.length >= 3;
+    for (const b of booms) this.wave(b.x + 0.5, b.y + 0.5, big, now);
+    if (booms.length) {
+      const b = booms[booms.length - 1];
+      this.boomLight.position.set(b.x + 0.5, 1.2, b.y + 0.5);
+      this.boomLightT = Math.min(40, 14 + booms.length * 5);
+      this.chromaAmt = Math.max(this.chromaAmt, big ? 0.006 : 0.0025);
+      this.kick = Math.max(this.kick, big ? 1.6 : 0.6);
+    }
+    for (const e of s.events) {
+      if (e.e === 'evhit' && (e.kind === 'storm' || e.kind === 'meteor')) {
+        this.chromaAmt = Math.max(this.chromaAmt, 0.009);
+        this.kick = Math.max(this.kick, 1.8);
+      }
+      if (e.e === 'ability' || e.e === 'respawn') {
+        const j = this.juice.get(e.id) ?? { born: 0, hop: 0, alive: true };
+        if (e.e === 'ability') j.hop = now;
+        else j.born = now;
+        this.juice.set(e.id, j);
+      }
+      if (e.e === 'die') this.chromaAmt = Math.max(this.chromaAmt, 0.004);
+    }
+    void v;
+  }
+
+  private wave(x: number, z: number, big: boolean, now: number): void {
+    let w = this.waves.find((o) => !o.m.visible);
+    if (!w) {
+      if (this.waves.length > 24) return;
+      const g = new RingGeometry(0.82, 1, 40);
+      g.rotateX(-Math.PI / 2);
+      const mat = new MeshBasicMaterial({ transparent: true, blending: AdditiveBlending, depthWrite: false, toneMapped: false });
+      mat.color.setRGB(2.6, 1.4, 0.5);
+      w = { m: new Mesh(g, mat), at: 0, big: false };
+      this.scene.add(w.m);
+      this.waves.push(w);
+    }
+    w.at = now;
+    w.big = big;
+    w.m.visible = true;
+    w.m.position.set(x, 0.08, z);
+  }
+
+  private drawWaves(now: number): void {
+    for (const w of this.waves) {
+      if (!w.m.visible) continue;
+      const k = (now - w.at) / (w.big ? 480 : 340);
+      if (k >= 1) { w.m.visible = false; continue; }
+      const r = 0.3 + (w.big ? 2.6 : 1.7) * (1 - (1 - k) * (1 - k));
+      w.m.scale.set(r, 1, r);
+      (w.m.material as MeshBasicMaterial).opacity = (1 - k) * 0.9;
+    }
+  }
+
+  /** Partículas del escenario: cada tema se mueve distinto. */
+  private ambient(s: GameState, dt: number, now: number): void {
+    const info = THEME_INFO[s.theme ?? 0] ?? THEME_INFO[0];
+    const n = this.ambPos.length / 3;
+    const m = this.amb.material as PointsMaterial;
+    const box = () => [-2 + Math.random() * (W + 4), Math.random() * 6, -2 + Math.random() * (H + 4)];
+    const VEL: Record<Particle, [number, number, number]> = {
+      leaf: [0.3, -0.5, 0.1], sand: [2.2, -0.1, 0.3], snow: [0.15, -0.7, 0.05], ember: [0.1, 0.9, 0], sprinkle: [0, -0.9, 0],
+      star: [0, 0, 0], bubble: [0, 0.7, 0], warp: [0, 0, 4], firefly: [0, 0.05, 0], bat: [1.6, 0, 0.3],
+    };
+    if (info.particle !== this.ambKind) {
+      this.ambKind = info.particle;
+      const LOOK: Record<Particle, [number, number, number, number, boolean]> = {
+        leaf: [0.5, 1.2, 0.5, 0.16, false], sand: [1.4, 1.1, 0.7, 0.06, false], snow: [1.3, 1.3, 1.4, 0.12, false],
+        ember: [3.5, 1.2, 0.3, 0.1, true], sprinkle: [1.6, 0.7, 1.2, 0.09, false], star: [2, 2, 2.4, 0.07, true],
+        bubble: [0.8, 1.6, 2, 0.12, true], warp: [2.6, 1.6, 0.8, 0.07, true], firefly: [1.8, 2.6, 0.6, 0.1, true], bat: [0.08, 0.04, 0.1, 0.26, false],
+      };
+      const [r, g, b, size, add] = LOOK[info.particle];
+      m.color.setRGB(r, g, b);
+      m.size = size;
+      m.blending = add ? AdditiveBlending : 1;
+      m.toneMapped = !add;
+      m.needsUpdate = true;
+      for (let i = 0; i < n; i++) {
+        const [x, y, z] = box();
+        this.ambPos.set([x, info.particle === 'star' ? 3 + y : y, z], i * 3);
+        const v = VEL[info.particle];
+        this.ambVel.set([v[0] * (0.6 + Math.random() * 0.8), v[1] * (0.6 + Math.random() * 0.8), v[2] * (0.6 + Math.random() * 0.8)], i * 3);
+      }
+    }
+    const p = this.ambPos;
+    for (let i = 0; i < n; i++) {
+      const k = i * 3;
+      const wob = info.particle === 'leaf' || info.particle === 'firefly' || info.particle === 'bubble' ? Math.sin(now / 600 + i) * 0.4 : 0;
+      p[k] += (this.ambVel[k] + wob) * dt;
+      p[k + 1] += this.ambVel[k + 1] * dt;
+      p[k + 2] += this.ambVel[k + 2] * dt + (info.particle === 'firefly' ? Math.cos(now / 700 + i) * 0.3 * dt : 0);
+      if (p[k] > W + 2 || p[k + 1] < -0.2 || p[k + 1] > 6.5 || p[k + 2] > H + 3) {
+        const [x, y, z] = box();
+        p[k] = info.particle === 'sand' || info.particle === 'bat' ? -2 : x;
+        p[k + 1] = this.ambVel[k + 1] < 0 ? 6 : this.ambVel[k + 1] > 0 ? 0 : y;
+        p[k + 2] = info.particle === 'warp' ? -2 : z;
+      }
+    }
+    (this.amb.geometry.getAttribute('position') as BufferAttribute).needsUpdate = true;
+    m.opacity = info.particle === 'star' ? 0.6 + 0.4 * Math.sin(now / 400) : 0.85;
   }
 
   /** Baja la calidad sola si el teléfono no da los cuadros por segundo. */
@@ -509,7 +698,7 @@ export class World3D {
     const ports = s.portals ?? [];
     const cols = [0xb08aff, 0x4ad8ff, 0xff9a3a, 0x7cff8a, 0xff7ad8, 0xffe14d];
     while (this.portals.length < ports.length) {
-      const m = new Mesh(new TorusGeometry(0.34, 0.07, 8, 28), new MeshBasicMaterial({ color: 0xffffff }));
+      const m = new Mesh(new TorusGeometry(0.34, 0.07, 8, 28), new MeshBasicMaterial({ color: 0xffffff, toneMapped: false }));
       const disc = new Mesh(new CircleGeometry(0.3, 24), new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, blending: AdditiveBlending, depthWrite: false }));
       m.add(disc);
       this.portals.push(m);
@@ -520,7 +709,7 @@ export class World3D {
       m.visible = t !== undefined;
       if (t === undefined) return;
       const c = cols[(i >> 1) % cols.length];
-      (m.material as MeshBasicMaterial).color.setHex(c);
+      (m.material as MeshBasicMaterial).color.setHex(c).multiplyScalar(2.6);
       ((m.children[0] as Mesh).material as MeshBasicMaterial).color.setHex(c);
       m.position.set((t % W) + 0.5, 0.45 + Math.sin(v.now / 300 + i) * 0.04, Math.floor(t / W) + 0.5);
       m.rotation.y = v.now / 400 + i;
@@ -540,7 +729,8 @@ export class World3D {
     while (this.pus.length < s.powerups.length) {
       const m = new Mesh(new BoxGeometry(0.56, 0.56, 0.56), this.puMat(1));
       m.castShadow = true;
-      const glow = new Sprite(new SpriteMaterial({ map: this.glowTex, blending: AdditiveBlending, depthWrite: false, transparent: true }));
+      const glow = new Sprite(new SpriteMaterial({ map: this.glowTex, blending: AdditiveBlending, depthWrite: false, transparent: true, toneMapped: false }));
+      glow.material.color.setScalar(1.8);
       glow.scale.set(1.3, 1.3, 1);
       this.scene.add(m, glow);
       this.pus.push({ m, glow });
@@ -572,7 +762,7 @@ export class World3D {
       const fuse = new Mesh(new CylinderGeometry(0.035, 0.035, 0.22, 6), new MeshLambertMaterial({ color: 0xc8a26a }));
       fuse.position.set(0.12, 0.38, 0);
       fuse.rotation.z = -0.5;
-      const spark = new Mesh(new SphereGeometry(0.07, 8, 6), new MeshBasicMaterial({ color: 0xffd23f }));
+      const spark = new Mesh(new SphereGeometry(0.07, 8, 6), new MeshBasicMaterial({ color: 0xffd23f, toneMapped: false }));
       spark.position.set(0.19, 0.5, 0);
       const shine = new Mesh(new SphereGeometry(0.09, 8, 6), new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.45 }));
       shine.position.set(-0.14, 0.16, 0.24);
@@ -598,7 +788,7 @@ export class World3D {
       o.g.scale.setScalar(k);
       o.mat.color.setHex(frozen ? 0x5a9ad8 : 0x1d1d2b);
       o.mat.emissive.setHex(late && Math.floor(v.now / 80) % 2 ? 0x6a0a0a : 0x000000);
-      (o.spark.material as MeshBasicMaterial).color.setHex(Math.floor(v.now / 60) % 2 ? 0xffd23f : 0xff6a00);
+      (o.spark.material as MeshBasicMaterial).color.setHex(Math.floor(v.now / 60) % 2 ? 0xffd23f : 0xff6a00).multiplyScalar(4);
       o.spark.scale.setScalar(1 + Math.random() * 0.6);
       if (big) {
         // la bomba gigante marca su alcance
@@ -707,8 +897,11 @@ export class World3D {
         const show = p.deadAt >= 0 && age <= life;
         o.g.visible = show;
         if (!show) continue;
-        o.spr.position.set(0, (age / life) * 1.2, 0);
-        sm.opacity = Math.max(0, 1 - age / life);
+        const k = age / life;
+        o.spr.position.set(0, k * 1.2 + Math.sin(k * Math.PI) * 0.4, 0);
+        sm.opacity = Math.max(0, 1 - k);
+        sm.rotation = k * 7; // sale girando
+        o.spr.scale.set(1.3 * (1 + k * 0.3), 1.3 * (1 + k * 0.3), 1);
         o.blob.visible = o.ring.visible = o.shield.visible = o.aura.visible = false;
         for (const t of o.trail) t.visible = false;
         continue;
@@ -720,7 +913,20 @@ export class World3D {
       const vis = (p.hide > 0 ? (p.id === v.meId ? 0.45 : 0.07 + Math.abs(Math.sin(v.now / 300)) * 0.06) : 1) * ghostA;
       const blink = p.invuln > 0 && Math.floor(v.now / 70) % 2 ? 0.45 : 1;
       sm.opacity = vis * blink;
-      o.spr.position.set(0, 0.02 + bob + lift, 0.08);
+      if (Math.abs(sm.rotation) > 1) sm.rotation = 0; // venía girando de su muerte
+      // "jugo": aparece con rebote, salta al usar su poder, se estira al caminar y se inclina al avanzar
+      const now = v.now;
+      const j = this.juice.get(p.id);
+      const pop = j && now - j.born < 380 ? Math.sin(((now - j.born) / 380) * Math.PI * 1.25) * 0.35 + (now - j.born) / 380 : 1;
+      const born = j && now - j.born < 380 ? Math.min(1.2, pop) : 1;
+      const hop = j && now - j.hop < 320 ? Math.sin(((now - j.hop) / 320) * Math.PI) * 0.45 : 0;
+      const walk = p.moving && p.stun === 0 ? Math.sin(now / 85) : 0;
+      const sq = 1 + walk * 0.06;
+      o.spr.scale.set(1.3 * born * (2 - sq), 1.3 * born * sq, 1);
+      const lean = p.moving && p.stun === 0 ? (p.facing === 4 ? -0.09 : p.facing === 3 ? 0.09 : 0) + walk * 0.04 : 0;
+      sm.rotation += (lean - sm.rotation) * 0.25;
+      if (p.stun > 0) sm.rotation = Math.sin(now / 60) * 0.12; // mareado
+      o.spr.position.set(0, 0.02 + bob * 0.5 + lift + hop, 0.08);
       (o.blob.material as MeshBasicMaterial).opacity = vis;
       (o.ring.material as MeshBasicMaterial).opacity = 0.9 * vis;
       o.blob.position.y = 0.012;

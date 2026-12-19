@@ -1,7 +1,7 @@
 import { TICK_MS, WINS_TO_MATCH, MAX_PLAYERS, SNAPSHOT_EVERY, sec } from '../shared/constants.ts';
 import { CHARACTERS, CHAR_IDS, getChar, isCharId, type CharId } from '../shared/characters.ts';
 import { createGame, step, movePlayer, NO_INPUT, GIFT_KINDS, GIFTS_PER_ROUND, canGift } from '../shared/game.ts';
-import { ITEM_NAMES, PU_HEART } from '../shared/constants.ts';
+import { ITEM_NAMES, PU_HEART, W, SUDDEN_DEATH_TICK } from '../shared/constants.ts';
 import { randomMap } from '../shared/maps.ts';
 import { startEvent, EVENT_KINDS } from '../shared/events.ts';
 import type { MapEventKind } from '../shared/types.ts';
@@ -139,29 +139,38 @@ function charInfo(el: HTMLElement, id: CharId): void {
   el.append(t);
 }
 
-function playEvents(events: GameEvent[]): void {
+function playEvents(s: GameState): void {
+  const events = s.events;
   const seen = new Set<string>();
+  // panorama: lo que pasa a la izquierda del tablero suena a la izquierda
+  const panX = (x: number) => ((x + 0.5) / W) * 1.4 - 0.7;
+  const panId = (id: number) => {
+    const p = s.players.find((o) => o.id === id);
+    return p ? panX(p.x) : 0;
+  };
+  const booms = events.filter((e) => e.e === 'boom').length;
   for (const e of events) {
     if (seen.has(e.e)) continue;
     seen.add(e.e);
     switch (e.e) {
-      case 'boom': sfx.boom(); break;
-      case 'place': sfx.place(); break;
-      case 'pick': sfx.pick(); break;
-      case 'die': sfx.die(); break;
-      case 'ability': sfx.ability(); break;
-      case 'kick': sfx.kick(); break;
-      case 'shield': sfx.shield(); break;
-      case 'crush': sfx.crush(); break;
+      case 'boom': sfx.boom(panX(e.x), booms >= 3); break;
+      case 'place': sfx.place(panX(e.x)); break;
+      case 'pick': sfx.pick(e.kind >= 6, panId(e.id)); break;
+      case 'die': sfx.die(panId(e.id)); break;
+      case 'ability': sfx.ability(panId(e.id)); break;
+      case 'kick': sfx.kick(panX(e.x)); break;
+      case 'shield': sfx.shield(panId(e.id)); break;
+      case 'crush': sfx.crush(panX(e.x)); break;
       case 'respawn': sfx.respawn(); break;
       case 'event': sfx.alarm(); break;
-      case 'warp': sfx.warp(); break;
+      case 'warp': sfx.warp(panId(e.id)); break;
       case 'gift': onGift(e); break;
-      case 'curse': sfx.die(); break;
+      case 'curse': sfx.curse(panId(e.id)); break;
       case 'evhit':
         if (e.kind === 'storm') sfx.zap();
         else if (e.kind === 'swap') sfx.warp();
         else if (e.kind === 'grow') sfx.grow();
+        else if (e.kind === 'pinata') sfx.pinata();
         break;
     }
   }
@@ -246,7 +255,7 @@ class LocalSession implements Session {
       if (brain) inputs[p.id] = p.alive ? botInput(s, p, brain) : NO_INPUT;
     }
     step(s, inputs);
-    playEvents(s.events);
+    playEvents(s);
     const phase = s.phase as GameState['phase']; // step() lo cambia: evitamos el estrechamiento de tipos
     if (phase === 'over' && !this.roundDone) {
       this.roundDone = true;
@@ -342,7 +351,7 @@ class OnlineSession implements Session {
     this.prev = this.curr;
     this.curr = s;
     this.currAt = now;
-    playEvents(s.events);
+    playEvents(s);
 
     // Búfer adaptable: se mide cuánto varía la llegada de los snapshots en los últimos 3 s
     // (en Wi-Fi el iPhone los recibe en ráfagas) y se dibuja a los demás con el retraso justo
@@ -814,7 +823,7 @@ async function set3d(on: boolean): Promise<void> {
       const C = await load3d();
       world3d = new C($<HTMLCanvasElement>('game3d'));
     }
-    if (want3d()) renderer.attach3d(world3d, $<HTMLCanvasElement>('gamebg'));
+    if (want3d()) renderer.attach3d(world3d, null); // el 3D pinta su propio fondo
   } catch {
     localStorage.setItem('mode3d', '0');
     sync3d();
@@ -826,6 +835,14 @@ $('btn-3d').onclick = () => {
   void set3d(!want3d());
 };
 $('btn-3d-game').onclick = () => void set3d(!want3d());
+const syncMusic = () => ($('btn-music').textContent = `🎵 Música: ${sfx.musicOn ? 'Sí' : 'No'}`);
+$('btn-music').onclick = () => {
+  sfx.unlock();
+  sfx.toggleMusic();
+  syncMusic();
+  sfx.click();
+};
+syncMusic();
 sync3d();
 if (want3d()) void set3d(true);
 
@@ -854,7 +871,7 @@ if (new URLSearchParams(location.search).has('debug')) {
 let giftTo = 0;
 let giftKey = '';
 function onGift(e: Extract<GameEvent, { e: 'gift' }>): void {
-  sfx.pick();
+  sfx.gift();
   const name = (id: number) => room?.members.find((m) => m.id === id)?.name ?? '¿?';
   const what = ITEM_NAMES[e.kind] ?? 'algo';
   if (e.to === myId) toast(`🎁 ${name(e.from)} te regaló ${what}`);
@@ -919,6 +936,7 @@ function frame(now: number): void {
     }
     const s = session.curr;
     updateGift(s);
+    sfx.music(s && s.phase === 'play' ? (s.tick >= SUDDEN_DEATH_TICK ? 2 : s.ev ? 1 : 0) : null);
     if (s) {
       const fv = session.view(now, acc / TICK_MS);
       renderer.draw({
@@ -937,6 +955,7 @@ function frame(now: number): void {
     }
   }
   updateGift(null);
+  sfx.music(null);
   renderer.backdrop(now);
 }
 requestAnimationFrame(frame);

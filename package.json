@@ -16,8 +16,10 @@
   },
   "dependencies": {
     "esbuild": "^0.25.0",
+    "postprocessing": "^6.39.6",
     "three": "^0.187.0",
-    "ws": "^8.18.0"
+    "ws": "^8.18.0",
+    "zzfx": "^1.4.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

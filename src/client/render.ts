@@ -145,6 +145,8 @@ export class Renderer {
   private w3d: World3D | null = null;
   private bgCanvas: HTMLCanvasElement | null = null;
   private layers3d = false;
+  private rings: { x: number; y: number; t: number; big: boolean }[] = [];
+  private glowSpr: HTMLCanvasElement | null = null;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -491,6 +493,37 @@ export class Renderer {
       }
     }
     ctx.globalAlpha = 1;
+    // brillo del fuego y ondas expansivas (mezcla aditiva)
+    if (s.flames.length || this.rings.length) {
+      if (!this.glowSpr) {
+        const c = document.createElement('canvas');
+        c.width = c.height = 64;
+        const g = c.getContext('2d')!;
+        const gr = g.createRadialGradient(32, 32, 2, 32, 32, 32);
+        gr.addColorStop(0, 'rgba(255,170,60,0.55)');
+        gr.addColorStop(1, 'rgba(255,90,20,0)');
+        g.fillStyle = gr;
+        g.fillRect(0, 0, 64, 64);
+        this.glowSpr = c;
+      }
+      ctx.globalCompositeOperation = 'lighter';
+      for (const f of s.flames) {
+        ctx.globalAlpha = Math.min(1, f.t / 6) * 0.8;
+        ctx.drawImage(this.glowSpr, bx + (f.x - 0.6) * T, by + (f.y - 0.6) * T, T * 2.2, T * 2.2);
+      }
+      for (const r of this.rings) {
+        const k = r.t / (r.big ? 0.48 : 0.34);
+        const rad = T * (0.3 + (r.big ? 2.6 : 1.7) * (1 - (1 - k) * (1 - k)));
+        ctx.globalAlpha = (1 - k) * 0.9;
+        ctx.strokeStyle = '#ffb04a';
+        ctx.lineWidth = Math.max(2, T * 0.18 * (1 - k));
+        ctx.beginPath();
+        ctx.ellipse(bx + r.x * T, by + r.y * T, rad, rad, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+    }
 
     // Jugadores
     const prevPlayers = new Map((v.prev?.players ?? []).map((p) => [p.id, p]));
@@ -812,7 +845,10 @@ export class Renderer {
           const p = s.players.find((o) => o.id === e.id);
           if (p) this.burst(p.x + 0.5, p.y + 0.5, ['#b08aff', '#ffffff', '#4ad8ff'], 14, 2.5);
         }
-        if (e.e === 'boom') this.burst(e.x + 0.5, e.y + 0.5, ['#ffd23f', '#ff6a1f', '#ffffff'], 6, 3);
+        if (e.e === 'boom') {
+          this.burst(e.x + 0.5, e.y + 0.5, ['#ffd23f', '#ff6a1f', '#ffffff'], 6, 3);
+          if (!this.w3d && this.rings.length < 30) this.rings.push({ x: e.x + 0.5, y: e.y + 0.5, t: 0, big: s.events.filter((o) => o.e === 'boom').length >= 3 });
+        }
         if (e.e === 'pick' && (e.kind >= 6 || e.id === v.meId)) {
           const p = s.players.find((o) => o.id === e.id);
           if (p) this.floatText(p.x + 0.5, p.y - 0.2, ITEM_NAMES[e.kind] ?? '', e.kind === 11 || e.kind === 12 ? '#ff8a8a' : '#ffe14d');
@@ -863,6 +899,8 @@ export class Renderer {
     }
     this.fx = this.fx.filter((f) => f.life > 0);
     for (const t of this.texts) { t.life -= dt; t.y -= dt * 0.8; }
+    for (const r of this.rings) r.t += dt;
+    this.rings = this.rings.filter((r) => r.t < (r.big ? 0.48 : 0.34));
     this.texts = this.texts.filter((t) => t.life > 0);
     void v;
   }
