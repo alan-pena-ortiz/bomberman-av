@@ -872,6 +872,23 @@ export class World3D {
     return o;
   }
 
+  /**
+   * Coloca un sprite (hijo de g) en el punto local (lx, ly, lz), pero adelantado hacia la cámara sobre
+   * su misma línea de visión y achicado en la misma proporción: en pantalla se ve idéntico, pero ya no
+   * se mete en el muro de atrás (antes se cortaban las cabezas). Lo que está delante lo sigue tapando.
+   */
+  private toCam(g: Object3D, spr: Object3D, lx: number, ly: number, lz: number, sx: number, sy: number): void {
+    const SHIFT = 0.8;
+    const c = this.cam.position;
+    const wx = g.position.x + lx, wy = g.position.y + ly, wz = g.position.z + lz;
+    const dx = c.x - wx, dy = c.y - wy, dz = c.z - wz;
+    const dist = Math.hypot(dx, dy, dz) || 1;
+    const k = SHIFT / dist;
+    spr.position.set(lx + dx * k, ly + dy * k, lz + dz * k);
+    const f = 1 - k;
+    spr.scale.set(sx * f, sy * f, 1);
+  }
+
   private drawPlayers(v: View, s: GameState): void {
     const prevPlayers = new Map((v.prev?.players ?? []).map((p) => [p.id, p]));
     const seen = new Set<number>();
@@ -902,10 +919,9 @@ export class World3D {
         o.g.visible = show;
         if (!show) continue;
         const k = age / life;
-        o.spr.position.set(0, k * 1.2 + Math.sin(k * Math.PI) * 0.4, 0);
         sm.opacity = Math.max(0, 1 - k);
         sm.rotation = k * 7; // sale girando
-        o.spr.scale.set(1.3 * (1 + k * 0.3), 1.3 * (1 + k * 0.3), 1);
+        this.toCam(o.g, o.spr, 0, k * 1.2 + Math.sin(k * Math.PI) * 0.4, 0, 1.3 * (1 + k * 0.3), 1.3 * (1 + k * 0.3));
         o.blob.visible = o.ring.visible = o.shield.visible = o.aura.visible = false;
         for (const t of o.trail) t.visible = false;
         continue;
@@ -926,11 +942,10 @@ export class World3D {
       const hop = j && now - j.hop < 320 ? Math.sin(((now - j.hop) / 320) * Math.PI) * 0.45 : 0;
       const walk = p.moving && p.stun === 0 ? Math.sin(now / 85) : 0;
       const sq = 1 + walk * 0.06;
-      o.spr.scale.set(1.3 * born * (2 - sq), 1.3 * born * sq, 1);
       const lean = p.moving && p.stun === 0 ? (p.facing === 4 ? -0.09 : p.facing === 3 ? 0.09 : 0) + walk * 0.04 : 0;
       sm.rotation += (lean - sm.rotation) * 0.25;
       if (p.stun > 0) sm.rotation = Math.sin(now / 60) * 0.12; // mareado
-      o.spr.position.set(0, 0.02 + bob * 0.5 + lift + hop, 0.08);
+      this.toCam(o.g, o.spr, 0, 0.02 + bob * 0.5 + lift + hop, 0.08, 1.3 * born * (2 - sq), 1.3 * born * sq);
       (o.blob.material as MeshBasicMaterial).opacity = vis;
       (o.ring.material as MeshBasicMaterial).opacity = 0.9 * vis;
       o.blob.position.y = 0.012;
@@ -944,7 +959,7 @@ export class World3D {
         tm.opacity = vis * 0.18 * (2 - i);
         const dx = p.facing === 3 ? 1 : p.facing === 4 ? -1 : 0;
         const dz = p.facing === 1 ? 1 : p.facing === 2 ? -1 : 0;
-        t.position.set(dx * 0.22 * (i + 1), 0.02 + bob + lift, 0.08 + dz * 0.22 * (i + 1));
+        this.toCam(o.g, t, dx * 0.22 * (i + 1), 0.02 + bob + lift, 0.08 + dz * 0.22 * (i + 1), 1.3, 1.3);
       });
       o.shield.visible = p.shield > 0;
       if (o.shield.visible) {
