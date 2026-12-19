@@ -11,13 +11,17 @@
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
-  "engines": { "node": ">=22.18" },
+  "engines": {
+    "node": ">=22.18"
+  },
   "dependencies": {
     "esbuild": "^0.25.0",
+    "three": "^0.187.0",
     "ws": "^8.18.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
+    "@types/three": "^0.187.0",
     "@types/ws": "^8.5.13",
     "typescript": "^5.7.0"
   }

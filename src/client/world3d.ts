@@ -1,0 +1,839 @@
+// Modo 3D: dibuja el mismo estado del juego con Three.js. La lógica, el online y los controles no cambian;
+// los textos, partículas y el HUD los sigue dibujando la capa 2D encima (proyectando a la pantalla).
+import {
+  WebGLRenderer, Scene, PerspectiveCamera, HemisphereLight, DirectionalLight, PointLight, SpotLight, Object3D,
+  Mesh, InstancedMesh, BoxGeometry, PlaneGeometry, SphereGeometry, CylinderGeometry, TorusGeometry,
+  DodecahedronGeometry, RingGeometry, CircleGeometry, MeshLambertMaterial, MeshBasicMaterial, SpriteMaterial, Sprite,
+  CanvasTexture, NearestFilter, LinearFilter, SRGBColorSpace, Color, Vector3, AdditiveBlending, Group, PCFShadowMap,
+} from 'three';
+import { W, H, SLOT_COLORS, T_WALL, T_BLOCK, F_ICE, F_MUD, F_BUSH, F_VOID, DX, DY, sec, TICK_RATE } from '../shared/constants.ts';
+import { evOn } from '../shared/events.ts';
+import type { GameState, Player } from '../shared/types.ts';
+import type { View, Layout } from './render.ts';
+import { charSprite, puSprite, themeTiles, THEME_INFO } from './sprites.ts';
+
+export interface Proj { x: number; y: number; s: number }
+
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+const WALL_H = 0.95;
+const BLOCK_H = 0.8;
+
+const texCache = new WeakMap<HTMLCanvasElement, CanvasTexture>();
+function tex(c: HTMLCanvasElement, smooth = false): CanvasTexture {
+  let t = texCache.get(c);
+  if (!t) {
+    t = new CanvasTexture(c);
+    t.magFilter = smooth ? LinearFilter : NearestFilter;
+    t.minFilter = smooth ? LinearFilter : NearestFilter;
+    t.generateMipmaps = false;
+    t.colorSpace = SRGBColorSpace;
+    texCache.set(c, t);
+  }
+  return t;
+}
+
+function radial(inner: string, outer: string): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d')!;
+  const gr = g.createRadialGradient(32, 32, 2, 32, 32, 32);
+  gr.addColorStop(0, inner);
+  gr.addColorStop(1, outer);
+  g.fillStyle = gr;
+  g.fillRect(0, 0, 64, 64);
+  return c;
+}
+
+/** Caja del power-up: fondo, borde y el icono pixelado. */
+function puFace(kind: number): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = c.height = 20;
+  const g = c.getContext('2d')!;
+  g.imageSmoothingEnabled = false;
+  const rare = kind >= 6;
+  g.fillStyle = rare ? '#ffffff' : '#ffd23f';
+  g.fillRect(0, 0, 20, 20);
+  g.fillStyle = rare ? '#3a1a5a' : '#1e2a5a';
+  g.fillRect(1, 1, 18, 18);
+  g.drawImage(puSprite(kind), 2, 2, 16, 16);
+  return c;
+}
+
+/** Bloque de colores para la piñata. */
+function pinataFace(): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = c.height = 16;
+  const g = c.getContext('2d')!;
+  const cols = ['#ff5aa8', '#ffe14d', '#40c4ff', '#69f0ae', '#ff8a3a'];
+  for (let i = 0; i < 16; i++) {
+    g.fillStyle = cols[Math.floor(i / 3.2) % cols.length];
+    g.fillRect(0, i, 16, 1);
+  }
+  g.fillStyle = '#14101c';
+  g.fillRect(4, 4, 2, 2);
+  g.fillRect(10, 4, 2, 2);
+  return c;
+}
+
+interface BombParts { g: Group; body: Mesh; spark: Mesh; mat: MeshLambertMaterial }
+interface PlayerParts { g: Group; spr: Sprite; trail: Sprite[]; blob: Mesh; ring: Mesh; shield: Mesh; aura: Mesh }
+
+export class World3D {
+  canvas: HTMLCanvasElement;
+  private gl: WebGLRenderer;
+  private scene = new Scene();
+  private cam = new PerspectiveCamera(30, 1, 0.5, 200);
+  private hemi = new HemisphereLight(0xffffff, 0x404060, 1.6);
+  private sun = new DirectionalLight(0xffffff, 2.4);
+  private fireLight = new PointLight(0xff8a30, 0, 7, 1.4);
+  private meLight = new PointLight(0xfff0c0, 0, 4.5, 1.2);
+  private spot = new SpotLight(0xfff6c0, 0, 30, 0.22, 0.5, 0.8);
+  private dummy = new Object3D();
+  private v3 = new Vector3();
+  private col = new Color();
+  private w = 1;
+  private h = 1;
+  private dpr = 1;
+  private fitKey = '';
+  private offX = 0;
+  private offY = 0;
+  private quality = 2; // 2 = sombras y resolución alta, 1 = media, 0 = baja
+  private slowFrames = 0;
+  private lastNow = 0;
+
+  // tablero
+  private floorCanvas = document.createElement('canvas');
+  private floorTex: CanvasTexture;
+  private floorMesh: Mesh;
+  private base: InstancedMesh;
+  private walls: InstancedMesh;
+  private blocks: InstancedMesh;
+  private wallMat = new MeshLambertMaterial();
+  private blockMat = new MeshLambertMaterial();
+  private bushes: InstancedMesh;
+  private bushesMine: InstancedMesh;
+  private flamesOut: InstancedMesh;
+  private flamesIn: InstancedMesh;
+  private tints: InstancedMesh;
+  private pinata: Mesh;
+  private floorKey = '';
+  private themeKey = -1;
+  private prevGrid: number[] | null = null;
+  private born = new Map<number, number>(); // casilla -> ms en que apareció un muro/bloque
+  private dying: { i: number; at: number }[] = [];
+  private zoom = { x0: 0, y0: 0, x1: W - 1, y1: H - 1 };
+
+  // objetos que se reciclan
+  private bombs: BombParts[] = [];
+  private pus: { m: Mesh; glow: Sprite }[] = [];
+  private puMats = new Map<number, MeshLambertMaterial>();
+  private players = new Map<number, PlayerParts>();
+  private portals: Mesh[] = [];
+  private rocks: Mesh[] = [];
+  private tornado: Group;
+  private glowTex: CanvasTexture;
+  private blobTex: CanvasTexture;
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    this.gl = new WebGLRenderer({ canvas, alpha: true, antialias: (window.devicePixelRatio || 1) < 2, powerPreference: 'high-performance' });
+    this.gl.setClearColor(0x000000, 0);
+    this.gl.shadowMap.enabled = true;
+    this.gl.shadowMap.type = PCFShadowMap;
+
+    const sc = this.scene;
+    this.hemi.position.set(0, 20, 0);
+    sc.add(this.hemi);
+    this.sun.position.set(W / 2 - 6, 14, H / 2 + 7);
+    this.sun.target.position.set(W / 2, 0, H / 2);
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(1024, 1024);
+    const sh = this.sun.shadow.camera;
+    sh.left = -11; sh.right = 11; sh.top = 11; sh.bottom = -11; sh.near = 1; sh.far = 40;
+    this.sun.shadow.bias = -0.0004;
+    this.sun.shadow.normalBias = 0.04;
+    sc.add(this.sun, this.sun.target, this.fireLight, this.meLight, this.spot, this.spot.target);
+
+    this.glowTex = tex(radial('rgba(255,230,140,0.9)', 'rgba(255,230,140,0)'), true);
+    this.blobTex = tex(radial('rgba(0,0,0,0.55)', 'rgba(0,0,0,0)'), true);
+
+    // piso: un solo plano con todas las casillas pintadas
+    this.floorCanvas.width = W * 16;
+    this.floorCanvas.height = H * 16;
+    this.floorTex = new CanvasTexture(this.floorCanvas);
+    this.floorTex.magFilter = this.floorTex.minFilter = NearestFilter;
+    this.floorTex.generateMipmaps = false;
+    this.floorTex.colorSpace = SRGBColorSpace;
+    this.floorMesh = new Mesh(new PlaneGeometry(W, H), new MeshLambertMaterial({ map: this.floorTex, alphaTest: 0.5 }));
+    this.floorMesh.rotation.x = -Math.PI / 2;
+    this.floorMesh.position.set(W / 2, 0, H / 2);
+    this.floorMesh.receiveShadow = true;
+    sc.add(this.floorMesh);
+
+    // base de la "isla" (da grosor al mapa)
+    this.base = new InstancedMesh(new BoxGeometry(1, 0.6, 1), new MeshLambertMaterial({ color: 0x3a3048 }), W * H);
+    sc.add(this.base);
+
+    this.walls = new InstancedMesh(new BoxGeometry(1, WALL_H, 1), this.wallMat, W * H);
+    this.walls.castShadow = this.walls.receiveShadow = true;
+    this.blocks = new InstancedMesh(new BoxGeometry(0.9, BLOCK_H, 0.9), this.blockMat, W * H);
+    this.blocks.castShadow = this.blocks.receiveShadow = true;
+    sc.add(this.walls, this.blocks);
+
+    const bushGeo = new DodecahedronGeometry(0.46, 0);
+    this.bushes = new InstancedMesh(bushGeo, new MeshLambertMaterial({ color: 0x2f8a3a, flatShading: true }), W * H);
+    this.bushes.castShadow = true;
+    this.bushesMine = new InstancedMesh(bushGeo, new MeshLambertMaterial({ color: 0x3aa848, flatShading: true, transparent: true, opacity: 0.4, depthWrite: false }), W * H);
+    sc.add(this.bushes, this.bushesMine);
+
+    const fireOut = new MeshBasicMaterial({ color: 0xff5a1a, transparent: true, opacity: 0.85, blending: AdditiveBlending, depthWrite: false });
+    const fireIn = new MeshBasicMaterial({ color: 0xfff2b0, transparent: true, opacity: 0.95, depthWrite: false });
+    this.flamesOut = new InstancedMesh(new BoxGeometry(1, 1, 1), fireOut, W * H);
+    this.flamesIn = new InstancedMesh(new BoxGeometry(1, 1, 1), fireIn, W * H);
+    this.flamesOut.renderOrder = 2;
+    sc.add(this.flamesIn, this.flamesOut);
+
+    const tintGeo = new PlaneGeometry(0.96, 0.96);
+    tintGeo.rotateX(-Math.PI / 2);
+    this.tints = new InstancedMesh(tintGeo, new MeshBasicMaterial({ transparent: true, opacity: 1, blending: AdditiveBlending, depthWrite: false }), W * H * 2);
+    this.tints.renderOrder = 1;
+    this.tints.setColorAt(0, this.col.set(0));
+    sc.add(this.tints);
+
+    this.pinata = new Mesh(new BoxGeometry(0.92, 0.85, 0.92), new MeshLambertMaterial({ map: tex(pinataFace()) }));
+    this.pinata.castShadow = true;
+    sc.add(this.pinata);
+
+    this.tornado = new Group();
+    for (let k = 0; k < 6; k++) {
+      const ring = new Mesh(new TorusGeometry(0.14 + k * 0.08, 0.035, 6, 20), new MeshBasicMaterial({ color: 0xd8e8f0, transparent: true, opacity: 0.8 }));
+      ring.rotation.x = Math.PI / 2;
+      ring.position.y = 0.1 + k * 0.22;
+      this.tornado.add(ring);
+    }
+    sc.add(this.tornado);
+    // las mallas instanciadas cambian de tamaño cada cuadro: que Three no las descarte por su caja inicial
+    for (const m of [this.base, this.walls, this.blocks, this.bushes, this.bushesMine, this.flamesOut, this.flamesIn, this.tints]) m.frustumCulled = false;
+  }
+
+  dispose(): void {
+    this.gl.dispose();
+  }
+
+  resize(w: number, h: number, dpr: number): void {
+    this.w = w;
+    this.h = h;
+    this.dpr = dpr;
+    this.applyQuality();
+    this.fitKey = '';
+  }
+
+  private applyQuality(): void {
+    const pr = this.quality === 2 ? Math.min(2, this.dpr) : this.quality === 1 ? Math.min(1.5, this.dpr) : 1;
+    this.gl.setPixelRatio(pr);
+    this.gl.setSize(this.w, this.h, false);
+    this.canvas.style.width = this.w + 'px';
+    this.canvas.style.height = this.h + 'px';
+    this.gl.shadowMap.enabled = this.quality > 0;
+    this.sun.castShadow = this.quality > 0;
+  }
+
+  /** Coordenadas del tablero (casillas; el centro de una es +0.5) a la pantalla. */
+  project(x: number, z: number, h = 0): Proj {
+    const p = this.v3.set(x, h, z).project(this.cam);
+    const sx = ((p.x + 1) / 2) * this.w;
+    const sy = ((1 - p.y) / 2) * this.h;
+    const q = this.v3.set(x + 0.5, h, z).project(this.cam);
+    const s = Math.abs(((q.x + 1) / 2) * this.w - sx) * 2;
+    return { x: sx, y: sy, s };
+  }
+
+  /** Cámara: encuadra la zona jugable dentro del rectángulo del tablero. */
+  private fit(L: Layout): void {
+    const z = this.zoom;
+    const key = [this.w, this.h, L.bx, L.by, L.T, z.x0, z.y0, z.x1, z.y1].join(',');
+    if (key === this.fitKey) return;
+    this.fitKey = key;
+    // vertical: más desde arriba (el tablero queda más alto); horizontal: más inclinada (más 3D)
+    const TILT = ((L.landscape ? 50 : 62) * Math.PI) / 180;
+    const cx = (z.x0 + z.x1 + 1) / 2;
+    const cz = (z.y0 + z.y1 + 1) / 2;
+    const rw = W * L.T;
+    const rh = H * L.T;
+    const tx = L.bx + rw / 2;
+    const ty = L.by + rh / 2;
+    this.cam.aspect = this.w / this.h;
+    this.cam.clearViewOffset();
+    let d = 22;
+    const corners: [number, number, number][] = [];
+    for (const x of [z.x0, z.x1 + 1]) for (const y of [z.y0, z.y1 + 1]) for (const hh of [0, WALL_H]) corners.push([x, y, hh]);
+    let bb = { x0: 0, y0: 0, x1: 0, y1: 0 };
+    for (let it = 0; it < 6; it++) {
+      this.cam.position.set(cx, Math.sin(TILT) * d, cz + Math.cos(TILT) * d);
+      this.cam.lookAt(cx, 0, cz);
+      this.cam.updateProjectionMatrix();
+      this.cam.updateMatrixWorld();
+      bb = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+      for (const [x, y, hh] of corners) {
+        const p = this.project(x, y, hh);
+        bb.x0 = Math.min(bb.x0, p.x); bb.x1 = Math.max(bb.x1, p.x);
+        bb.y0 = Math.min(bb.y0, p.y); bb.y1 = Math.max(bb.y1, p.y);
+      }
+      const k = Math.max((bb.x1 - bb.x0) / (rw * 0.98), (bb.y1 - bb.y0) / (rh * 0.98), 1 / 1.6);
+      d *= k;
+    }
+    this.offX = (bb.x0 + bb.x1) / 2 - tx;
+    this.offY = (bb.y0 + bb.y1) / 2 - ty;
+  }
+
+  /** Rectángulo de pantalla que ocupa el tablero (para destellos y bordes). */
+  screenRect(): { x: number; y: number; w: number; h: number } {
+    const z = this.zoom;
+    const a = this.project(z.x0, z.y0, 0);
+    const b = this.project(z.x1 + 1, z.y1 + 1, 0);
+    const c = this.project(z.x0, z.y1 + 1, 0);
+    const x0 = Math.min(a.x, c.x);
+    const x1 = Math.max(b.x, this.project(z.x1 + 1, z.y0, 0).x);
+    return { x: x0, y: a.y - (WALL_H * a.s), w: x1 - x0, h: b.y - a.y + WALL_H * a.s };
+  }
+
+  private buildFloor(s: GameState): void {
+    const theme = s.theme ?? 0;
+    const floor = s.floor ?? [];
+    const key = theme + '|' + floor.join('');
+    if (key === this.floorKey) return;
+    this.floorKey = key;
+    const tiles = themeTiles(theme);
+    const g = this.floorCanvas.getContext('2d')!;
+    g.imageSmoothingEnabled = false;
+    g.clearRect(0, 0, W * 16, H * 16);
+    const T = 16;
+    let x0 = W, y0 = H, x1 = -1, y1 = -1;
+    let nb = 0;
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const fl = floor[y * W + x];
+        if (fl === F_VOID) continue;
+        x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+        const px = x * T;
+        const py = y * T;
+        g.drawImage((x + y) % 2 ? tiles.floorA : tiles.floorB, px, py, T, T);
+        if (fl === F_ICE) {
+          g.fillStyle = 'rgba(190,240,255,0.6)';
+          g.fillRect(px, py, T, T);
+          g.fillStyle = 'rgba(255,255,255,0.8)';
+          g.fillRect(px + 2, py + 3, 6, 1);
+          g.fillRect(px + 9, py + 10, 4, 1);
+        } else if (fl === F_MUD) {
+          g.fillStyle = 'rgba(90,55,25,0.8)';
+          g.beginPath();
+          g.ellipse(px + 8, py + 8, 8, 7, 0, 0, Math.PI * 2);
+          g.fill();
+          g.fillStyle = 'rgba(140,95,50,0.85)';
+          g.fillRect(px + 4, py + 5, 2, 1);
+          g.fillRect(px + 10, py + 9, 2, 1);
+        } else if (fl === F_BUSH) {
+          g.fillStyle = 'rgba(20,70,25,0.45)';
+          g.fillRect(px, py, T, T);
+        }
+        this.dummy.position.set(x + 0.5, -0.3, y + 0.5);
+        this.dummy.scale.set(1, 1, 1);
+        this.dummy.rotation.set(0, 0, 0);
+        this.dummy.updateMatrix();
+        this.base.setMatrixAt(nb++, this.dummy.matrix);
+      }
+    }
+    this.base.count = nb;
+    this.base.instanceMatrix.needsUpdate = true;
+    this.floorTex.needsUpdate = true;
+    if (x1 < 0) { x0 = 0; y0 = 0; x1 = W - 1; y1 = H - 1; }
+    this.zoom = { x0, y0, x1, y1 };
+    if (theme !== this.themeKey) {
+      this.themeKey = theme;
+      this.wallMat.map = tex(tiles.wall);
+      this.blockMat.map = tex(tiles.block);
+      this.wallMat.needsUpdate = this.blockMat.needsUpdate = true;
+      const info = THEME_INFO[theme] ?? THEME_INFO[0];
+      (this.base.material as MeshLambertMaterial).color.set(info.bg2).lerp(this.col.set(0x5a4a6a), 0.35);
+    }
+  }
+
+  render(v: View, L: Layout, shake: { x: number; y: number }): void {
+    const s = v.s;
+    const now = v.now;
+    const dtMs = this.lastNow ? now - this.lastNow : 16;
+    this.lastNow = now;
+    this.adapt(dtMs);
+    this.buildFloor(s);
+    this.fit(L);
+    this.cam.setViewOffset(this.w, this.h, this.offX + shake.x, this.offY + shake.y, this.w, this.h);
+    this.cam.updateProjectionMatrix();
+
+    this.lights(v, s);
+    this.drawGrid(v, s);
+    this.drawBushes(v, s);
+    this.drawPortals(v, s);
+    this.drawPowerups(v, s);
+    this.drawBombs(v, s);
+    this.drawFlames(v, s);
+    this.drawPlayers(v, s);
+    this.drawEvent(v, s);
+    this.gl.render(this.scene, this.cam);
+  }
+
+  /** Baja la calidad sola si el teléfono no da los cuadros por segundo. */
+  private adapt(dtMs: number): void {
+    if (dtMs > 26 && dtMs < 200) this.slowFrames++;
+    else this.slowFrames = Math.max(0, this.slowFrames - 1);
+    if (this.slowFrames > 90 && this.quality > 0) {
+      this.quality--;
+      this.slowFrames = 0;
+      this.applyQuality();
+    }
+  }
+
+  private lights(v: View, s: GameState): void {
+    const ev = s.ev;
+    let dim = 1;
+    let meL = 0;
+    let spotL = 0;
+    if (ev && (evOn(s, 'fog') || evOn(s, 'blackout') || evOn(s, 'spotlight'))) {
+      const start = ev.kind === 'spotlight' ? ev.boom : ev.at;
+      const fade = Math.max(0, Math.min(1, (s.tick - start) / sec(0.8), (ev.until - s.tick) / sec(0.8)));
+      const k = ev.kind === 'fog' ? 0.1 : ev.kind === 'blackout' ? 0.03 : 0.08;
+      dim = lerp(1, k, fade);
+      meL = ev.kind === 'spotlight' ? 0.35 * fade : (ev.kind === 'fog' ? 1.4 : 0.9) * fade;
+      if (ev.kind === 'spotlight') {
+        spotL = 60 * fade;
+        const t = (s.tick - ev.boom) / TICK_RATE;
+        const x = W / 2 + Math.sin(t * 0.9) * (W / 2 - 1.5);
+        const z = H / 2 + Math.sin(t * 1.37 + 1) * (H / 2 - 1.5);
+        this.spot.position.set(x, 12, z + 1);
+        this.spot.target.position.set(x, 0, z);
+      }
+    }
+    this.hemi.intensity = 1.6 * dim;
+    this.sun.intensity = 2.4 * dim;
+    this.spot.intensity = spotL;
+    const me = s.players.find((p) => p.id === v.meId && p.alive);
+    if (me && meL > 0) {
+      const pos = v.posOf?.(me) ?? me;
+      this.meLight.position.set(pos.x + 0.5, 1.4, pos.y + 0.5);
+      this.meLight.intensity = meL * 6;
+    } else this.meLight.intensity = 0;
+  }
+
+  private place(m: InstancedMesh, i: number, x: number, y: number, z: number, sx = 1, sy = 1, sz = 1, ry = 0): void {
+    this.dummy.position.set(x, y, z);
+    this.dummy.scale.set(sx, sy, sz);
+    this.dummy.rotation.set(0, ry, 0);
+    this.dummy.updateMatrix();
+    m.setMatrixAt(i, this.dummy.matrix);
+  }
+
+  private drawGrid(v: View, s: GameState): void {
+    const g = s.grid;
+    const now = v.now;
+    // apariciones (muerte súbita, muros temporales) y bloques que se rompen
+    if (this.prevGrid && this.prevGrid.length === g.length && s.tick > 2) {
+      for (let i = 0; i < g.length; i++) {
+        const was = this.prevGrid[i];
+        if (g[i] !== was && (g[i] === T_WALL || g[i] === T_BLOCK)) this.born.set(i, now);
+        if (was === T_BLOCK && g[i] !== T_BLOCK && g[i] !== T_WALL) this.dying.push({ i, at: now });
+      }
+    } else {
+      this.born.clear();
+      this.dying = [];
+    }
+    this.prevGrid = g.slice();
+    const floor = s.floor ?? [];
+    const pin = s.ev?.kind === 'pinata' && s.ev.tiles.length && g[s.ev.tiles[0]] === T_BLOCK ? s.ev.tiles[0] : -1;
+    let nw = 0;
+    let nb = 0;
+    for (let i = 0; i < g.length; i++) {
+      const t = g[i];
+      if (t !== T_WALL && t !== T_BLOCK) continue;
+      if (floor[i] === F_VOID) continue;
+      const x = (i % W) + 0.5;
+      const z = Math.floor(i / W) + 0.5;
+      const b = this.born.get(i);
+      let drop = 0;
+      if (b !== undefined) {
+        const k = (now - b) / 260;
+        if (k >= 1) this.born.delete(i);
+        else drop = (1 - k) * (1 - k) * 4;
+      }
+      if (t === T_WALL) this.place(this.walls, nw++, x, WALL_H / 2 + drop, z);
+      else if (i === pin) {
+        const sw = Math.sin(now / 250) * 0.06;
+        this.pinata.position.set(x, BLOCK_H / 2 + 0.03 + Math.abs(sw), z);
+        this.pinata.rotation.y = sw;
+      } else this.place(this.blocks, nb++, x, BLOCK_H / 2 + drop, z);
+    }
+    this.pinata.visible = pin >= 0;
+    // bloques que se encogen al romperse
+    this.dying = this.dying.filter((d) => now - d.at < 220);
+    for (const d of this.dying) {
+      const k = 1 - (now - d.at) / 220;
+      this.place(this.blocks, nb++, (d.i % W) + 0.5, (BLOCK_H / 2) * k, Math.floor(d.i / W) + 0.5, k * 1.1, k, k * 1.1, (1 - k) * 1.5);
+    }
+    this.walls.count = nw;
+    this.blocks.count = nb;
+    this.walls.instanceMatrix.needsUpdate = true;
+    this.blocks.instanceMatrix.needsUpdate = true;
+    // bloques dorados con el premio gordo
+    if (evOn(s, 'jackpot')) this.blockMat.emissive.setRGB(0.35 + 0.25 * Math.sin(now / 200), 0.25 + 0.2 * Math.sin(now / 200), 0);
+    else this.blockMat.emissive.setRGB(0, 0, 0);
+  }
+
+  private drawBushes(v: View, s: GameState): void {
+    const floor = s.floor ?? [];
+    const me = s.players.find((p) => p.id === v.meId && p.alive);
+    const mp = me ? (v.posOf?.(me) ?? me) : null;
+    const mine = mp ? Math.round(mp.y) * W + Math.round(mp.x) : -1;
+    let a = 0;
+    let b = 0;
+    for (let i = 0; i < floor.length; i++) {
+      if (floor[i] !== F_BUSH || s.grid[i] !== 0) continue;
+      const sway = Math.sin(v.now / 500 + i) * 0.04;
+      const m = i === mine ? this.bushesMine : this.bushes;
+      this.place(m, i === mine ? b++ : a++, (i % W) + 0.5 + sway, 0.38, Math.floor(i / W) + 0.5, 1.05, 0.95, 1.05, i);
+    }
+    this.bushes.count = a;
+    this.bushesMine.count = b;
+    this.bushes.instanceMatrix.needsUpdate = true;
+    this.bushesMine.instanceMatrix.needsUpdate = true;
+  }
+
+  private drawPortals(v: View, s: GameState): void {
+    const ports = s.portals ?? [];
+    const cols = [0xb08aff, 0x4ad8ff, 0xff9a3a, 0x7cff8a, 0xff7ad8, 0xffe14d];
+    while (this.portals.length < ports.length) {
+      const m = new Mesh(new TorusGeometry(0.34, 0.07, 8, 28), new MeshBasicMaterial({ color: 0xffffff }));
+      const disc = new Mesh(new CircleGeometry(0.3, 24), new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, blending: AdditiveBlending, depthWrite: false }));
+      m.add(disc);
+      this.portals.push(m);
+      this.scene.add(m);
+    }
+    this.portals.forEach((m, i) => {
+      const t = ports[i];
+      m.visible = t !== undefined;
+      if (t === undefined) return;
+      const c = cols[(i >> 1) % cols.length];
+      (m.material as MeshBasicMaterial).color.setHex(c);
+      ((m.children[0] as Mesh).material as MeshBasicMaterial).color.setHex(c);
+      m.position.set((t % W) + 0.5, 0.45 + Math.sin(v.now / 300 + i) * 0.04, Math.floor(t / W) + 0.5);
+      m.rotation.y = v.now / 400 + i;
+    });
+  }
+
+  private puMat(kind: number): MeshLambertMaterial {
+    let m = this.puMats.get(kind);
+    if (!m) {
+      m = new MeshLambertMaterial({ map: tex(puFace(kind)), emissive: 0x000000 });
+      this.puMats.set(kind, m);
+    }
+    return m;
+  }
+
+  private drawPowerups(v: View, s: GameState): void {
+    while (this.pus.length < s.powerups.length) {
+      const m = new Mesh(new BoxGeometry(0.56, 0.56, 0.56), this.puMat(1));
+      m.castShadow = true;
+      const glow = new Sprite(new SpriteMaterial({ map: this.glowTex, blending: AdditiveBlending, depthWrite: false, transparent: true }));
+      glow.scale.set(1.3, 1.3, 1);
+      this.scene.add(m, glow);
+      this.pus.push({ m, glow });
+    }
+    const hue = (v.now / 4) % 360;
+    this.pus.forEach((o, i) => {
+      const pu = s.powerups[i];
+      o.m.visible = o.glow.visible = !!pu;
+      if (!pu) return;
+      const mat = this.puMat(pu.kind);
+      if (pu.kind >= 6) mat.emissive.setHSL(((hue + pu.kind * 30) % 360) / 360, 0.9, 0.18);
+      o.m.material = mat;
+      const bob = Math.sin(v.now / 200 + pu.x) * 0.07;
+      o.m.position.set(pu.x + 0.5, 0.5 + bob, pu.y + 0.5);
+      o.m.rotation.set(0.35, v.now / 600 + pu.x, 0);
+      o.glow.position.set(pu.x + 0.5, 0.35, pu.y + 0.5);
+      (o.glow.material as SpriteMaterial).opacity = 0.55 + 0.25 * Math.sin(v.now / 180 + pu.y);
+    });
+  }
+
+  private drawBombs(v: View, s: GameState): void {
+    const prevBombs = new Map((v.prev?.bombs ?? []).map((b) => [b.id, b]));
+    const ghosts = (v.ghostBombs ?? []).map((g, i) => ({ id: -1 - i, x: g.x, y: g.y, fuse: 999, owner: -1, range: 1 }));
+    const list = [...s.bombs, ...ghosts];
+    while (this.bombs.length < list.length) {
+      const mat = new MeshLambertMaterial({ color: 0x1d1d2b, emissive: 0x000000 });
+      const body = new Mesh(new SphereGeometry(0.36, 18, 14), mat);
+      body.castShadow = true;
+      const fuse = new Mesh(new CylinderGeometry(0.035, 0.035, 0.22, 6), new MeshLambertMaterial({ color: 0xc8a26a }));
+      fuse.position.set(0.12, 0.38, 0);
+      fuse.rotation.z = -0.5;
+      const spark = new Mesh(new SphereGeometry(0.07, 8, 6), new MeshBasicMaterial({ color: 0xffd23f }));
+      spark.position.set(0.19, 0.5, 0);
+      const shine = new Mesh(new SphereGeometry(0.09, 8, 6), new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.45 }));
+      shine.position.set(-0.14, 0.16, 0.24);
+      const g = new Group();
+      g.add(body, fuse, spark, shine);
+      this.scene.add(g);
+      this.bombs.push({ g, body, spark, mat });
+    }
+    const frozen = evOn(s, 'freeze');
+    const tints: [number, number, number][] = [];
+    this.bombs.forEach((o, i) => {
+      const b = list[i];
+      o.g.visible = !!b;
+      if (!b) return;
+      const pb = prevBombs.get(b.id);
+      const x = pb ? lerp(pb.x, b.x, v.alpha) : b.x;
+      const y = pb ? lerp(pb.y, b.y, v.alpha) : b.y;
+      const late = b.fuse < sec(0.75);
+      const pulse = 1 + Math.sin(v.now / (late ? 40 : 90)) * 0.07;
+      const big = b.owner === 0 && b.range >= 5;
+      const k = (big ? 1.4 : 1) * pulse;
+      o.g.position.set(x + 0.5, 0.36 * k, y + 0.5);
+      o.g.scale.setScalar(k);
+      o.mat.color.setHex(frozen ? 0x5a9ad8 : 0x1d1d2b);
+      o.mat.emissive.setHex(late && Math.floor(v.now / 80) % 2 ? 0x6a0a0a : 0x000000);
+      (o.spark.material as MeshBasicMaterial).color.setHex(Math.floor(v.now / 60) % 2 ? 0xffd23f : 0xff6a00);
+      o.spark.scale.setScalar(1 + Math.random() * 0.6);
+      if (big) {
+        // la bomba gigante marca su alcance
+        for (let d = 1; d <= 4; d++) {
+          for (let r = 1; r <= b.range; r++) {
+            const tx = b.x + DX[d] * r;
+            const ty = b.y + DY[d] * r;
+            if (tx < 0 || ty < 0 || tx >= W || ty >= H) break;
+            const t = s.grid[ty * W + tx];
+            if (t === T_WALL) break;
+            tints.push([ty * W + tx, 0xff2020, 0.35 + 0.15 * Math.sin(v.now / 90)]);
+            if (t === T_BLOCK) break;
+          }
+        }
+      }
+    });
+    this.extraTints = tints;
+  }
+  private extraTints: [number, number, number][] = [];
+
+  private drawFlames(v: View, s: GameState): void {
+    const fset = new Set(s.flames.map((f) => f.y * W + f.x));
+    let n = 0;
+    let sx = 0;
+    let sz = 0;
+    for (const f of s.flames) {
+      const l = fset.has(f.y * W + f.x - 1) || fset.has(f.y * W + f.x + 1);
+      const u = fset.has((f.y - 1) * W + f.x) || fset.has((f.y + 1) * W + f.x);
+      const horiz = l || !u;
+      const vert = u || !l;
+      const flick = 1 + Math.sin(v.now / 30 + f.x * 3 + f.y) * 0.12;
+      const fade = Math.min(1, f.t / 4);
+      const hgt = 0.62 * flick * fade;
+      const wx = horiz ? 1 : 0.62;
+      const wz = vert ? 1 : 0.62;
+      this.place(this.flamesOut, n, f.x + 0.5, hgt / 2, f.y + 0.5, wx * fade, hgt, wz * fade);
+      this.place(this.flamesIn, n, f.x + 0.5, hgt * 0.35, f.y + 0.5, wx * 0.5 * fade, hgt * 0.6, wz * 0.5 * fade);
+      n++;
+      sx += f.x + 0.5;
+      sz += f.y + 0.5;
+    }
+    this.flamesOut.count = this.flamesIn.count = n;
+    this.flamesOut.instanceMatrix.needsUpdate = this.flamesIn.instanceMatrix.needsUpdate = true;
+    if (n) {
+      this.fireLight.position.set(sx / n, 1.2, sz / n);
+      this.fireLight.intensity = Math.min(14, 4 + n * 0.6);
+      this.fireLight.distance = Math.min(10, 4 + n * 0.3);
+    } else this.fireLight.intensity = 0;
+  }
+
+  private playerParts(p: Player): PlayerParts {
+    let o = this.players.get(p.id);
+    if (!o) {
+      const mk = () => {
+        const sp = new Sprite(new SpriteMaterial({ transparent: true, alphaTest: 0.05, depthWrite: true }));
+        sp.center.set(0.5, 0);
+        sp.scale.set(1.3, 1.3, 1);
+        return sp;
+      };
+      const spr = mk();
+      const trail = [mk(), mk()];
+      for (const t of trail) (t.material as SpriteMaterial).depthWrite = false;
+      const blobGeo = new PlaneGeometry(0.9, 0.9);
+      blobGeo.rotateX(-Math.PI / 2);
+      const blob = new Mesh(blobGeo, new MeshBasicMaterial({ map: this.blobTex, transparent: true, depthWrite: false }));
+      const ringGeo = new RingGeometry(0.3, 0.38, 28);
+      ringGeo.rotateX(-Math.PI / 2);
+      const ring = new Mesh(ringGeo, new MeshBasicMaterial({ color: SLOT_COLORS[p.slot] ?? '#ffffff', transparent: true, opacity: 0.9, depthWrite: false }));
+      const shield = new Mesh(new SphereGeometry(0.62, 18, 12), new MeshBasicMaterial({ color: 0xff9ad0, transparent: true, opacity: 0.25, depthWrite: false }));
+      const aura = new Mesh(new SphereGeometry(0.62, 18, 12), new MeshBasicMaterial({ color: 0x39ff14, transparent: true, opacity: 0.25, depthWrite: false }));
+      const g = new Group();
+      g.add(blob, ring, spr, ...trail, shield, aura);
+      this.scene.add(g);
+      o = { g, spr, trail, blob, ring, shield, aura };
+      this.players.set(p.id, o);
+    }
+    return o;
+  }
+
+  private drawPlayers(v: View, s: GameState): void {
+    const prevPlayers = new Map((v.prev?.players ?? []).map((p) => [p.id, p]));
+    const seen = new Set<number>();
+    const ghostA = evOn(s, 'ghost') ? 0.55 + 0.15 * Math.sin(v.now / 150) : 1;
+    for (const p of s.players) {
+      seen.add(p.id);
+      const o = this.playerParts(p);
+      let x = p.x;
+      let y = p.y;
+      const ext = p.alive ? v.posOf?.(p) : null;
+      if (ext) ({ x, y } = ext);
+      else {
+        const pp = prevPlayers.get(p.id);
+        if (pp && Math.abs(pp.x - p.x) + Math.abs(pp.y - p.y) < 1.5) {
+          x = lerp(pp.x, p.x, v.alpha);
+          y = lerp(pp.y, p.y, v.alpha);
+        }
+      }
+      const flip = p.facing === 3;
+      const map = tex(charSprite(p.char, flip));
+      const sm = o.spr.material as SpriteMaterial;
+      if (sm.map !== map) { sm.map = map; sm.needsUpdate = true; }
+      o.g.position.set(x + 0.5, 0, y + 0.5);
+      if (!p.alive) {
+        const age = s.tick - p.deadAt;
+        const life = sec(1.2);
+        const show = p.deadAt >= 0 && age <= life;
+        o.g.visible = show;
+        if (!show) continue;
+        o.spr.position.set(0, (age / life) * 1.2, 0);
+        sm.opacity = Math.max(0, 1 - age / life);
+        o.blob.visible = o.ring.visible = o.shield.visible = o.aura.visible = false;
+        for (const t of o.trail) t.visible = false;
+        continue;
+      }
+      o.g.visible = true;
+      o.blob.visible = o.ring.visible = true;
+      const bob = p.moving && p.stun === 0 ? Math.abs(Math.sin(v.now / 85)) * 0.08 : 0;
+      const lift = p.fly > 0 ? 0.4 : 0;
+      const vis = (p.hide > 0 ? (p.id === v.meId ? 0.45 : 0.07 + Math.abs(Math.sin(v.now / 300)) * 0.06) : 1) * ghostA;
+      const blink = p.invuln > 0 && Math.floor(v.now / 70) % 2 ? 0.45 : 1;
+      sm.opacity = vis * blink;
+      o.spr.position.set(0, 0.02 + bob + lift, 0.08);
+      (o.blob.material as MeshBasicMaterial).opacity = vis;
+      (o.ring.material as MeshBasicMaterial).opacity = 0.9 * vis;
+      o.blob.position.y = 0.012;
+      o.ring.position.y = 0.016;
+      // estela de velocidad
+      o.trail.forEach((t, i) => {
+        t.visible = p.boost > 0;
+        if (!t.visible) return;
+        const tm = t.material as SpriteMaterial;
+        if (tm.map !== map) { tm.map = map; tm.needsUpdate = true; }
+        tm.opacity = vis * 0.18 * (2 - i);
+        const dx = p.facing === 3 ? 1 : p.facing === 4 ? -1 : 0;
+        const dz = p.facing === 1 ? 1 : p.facing === 2 ? -1 : 0;
+        t.position.set(dx * 0.22 * (i + 1), 0.02 + bob + lift, 0.08 + dz * 0.22 * (i + 1));
+      });
+      o.shield.visible = p.shield > 0;
+      if (o.shield.visible) {
+        o.shield.position.y = 0.55 + bob;
+        (o.shield.material as MeshBasicMaterial).opacity = 0.2 + Math.sin(v.now / 120) * 0.08;
+      }
+      o.aura.visible = p.char === 'ben' && p.invuln > 0;
+      o.aura.position.y = 0.55;
+    }
+    for (const [id, o] of this.players) {
+      if (!seen.has(id)) {
+        this.scene.remove(o.g);
+        this.players.delete(id);
+      }
+    }
+  }
+
+  /** Avisos de los eventos (casillas que se iluminan) y sus objetos 3D. */
+  private drawEvent(v: View, s: GameState): void {
+    const ev = s.ev;
+    const list: [number, number, number][] = [...this.extraTints];
+    const now = v.now;
+    const floor = s.floor ?? [];
+    const board = (color: number, a: number) => { for (let i = 0; i < W * H; i++) if (floor[i] !== F_VOID && s.grid[i] !== T_WALL) list.push([i, color, a]); };
+    let rockN = 0;
+    const rock = (x: number, y: number, z: number, r: number, rot: number) => {
+      while (this.rocks.length <= rockN) {
+        const m = new Mesh(new DodecahedronGeometry(0.4, 1), new MeshLambertMaterial({ color: 0x7a6a5a, flatShading: true }));
+        m.castShadow = true;
+        this.scene.add(m);
+        this.rocks.push(m);
+      }
+      const m = this.rocks[rockN++];
+      m.visible = true;
+      m.position.set(x, y, z);
+      m.scale.setScalar(r / 0.4);
+      m.rotation.set(rot, rot * 0.7, 0);
+    };
+    this.tornado.visible = false;
+    if (evOn(s, 'slowmo')) board(0x1a3a55, 0.5);
+    if (evOn(s, 'paralysis')) board(0x3a3510, 0.6);
+    if (evOn(s, 'truce')) board(0x202020, 0.6);
+    if (evOn(s, 'rink')) board(0x2a4a5a, 0.5 + 0.1 * Math.sin(now / 300));
+    if (ev) {
+      const warn = s.tick <= ev.boom && ev.boom > ev.at;
+      const left = ev.boom - s.tick;
+      const pulse = 0.5 + 0.5 * Math.sin(now / (left < sec(0.8) ? 50 : 110));
+      const since = s.tick - ev.boom;
+      const RED = ['meteor', 'sniper', 'firecross', 'lavariver', 'boulder', 'carpet', 'fireworks', 'blockbombs', 'trap'];
+      if (warn) {
+        const color = RED.includes(ev.kind) ? 0xff2a1a : ev.kind === 'grow' ? 0xc07a30 : ev.kind === 'storm' ? 0x5ac8ff : ev.kind === 'tempwalls' ? 0x8a90d0 : 0;
+        if (color) for (const t of ev.tiles) list.push([t, color, 0.35 + 0.45 * pulse]);
+      }
+      // meteoritos que caen del cielo
+      if (warn && ev.kind === 'meteor' && left < sec(0.7)) {
+        const k = 1 - left / sec(0.7);
+        for (const t of ev.tiles) rock((t % W) + 0.5 + (1 - k) * 2, 0.4 + (1 - k) * 9, Math.floor(t / W) + 0.5 - (1 - k) * 2, 0.36, now / 100);
+      }
+      if (!warn && (ev.kind === 'carpet' || ev.kind === 'fireworks') && s.tick < ev.until) {
+        const step = ev.kind === 'carpet' ? sec(0.2) : sec(0.35);
+        ev.tiles.forEach((t, i) => { if (i * step > since) list.push([t, 0xff2a1a, 0.25 + 0.2 * pulse]); });
+      }
+      if (ev.kind === 'boulder' && !warn && s.tick < ev.until) {
+        const f = since / sec(0.18);
+        const i = Math.min(ev.tiles.length - 1, Math.floor(f));
+        const t = ev.tiles[i];
+        if (t !== undefined) rock((t % W) + 0.5 + DX[ev.dir] * (f - i - 0.5), 0.46, Math.floor(t / W) + 0.5, 0.46, -f * 1.6 * (DX[ev.dir] || 1));
+      }
+      if (ev.kind === 'tornado' && ev.tiles.length && s.tick < ev.until) {
+        const t = ev.tiles[0];
+        this.tornado.visible = true;
+        this.tornado.position.set((t % W) + 0.5, 0, Math.floor(t / W) + 0.5);
+        this.tornado.rotation.y = now / 90;
+        this.tornado.children.forEach((c, k) => {
+          c.position.x = Math.sin(now / 120 + k) * 0.06;
+          ((c as Mesh).material as MeshBasicMaterial).opacity = warn ? 0.3 + 0.3 * pulse : 0.85;
+        });
+      }
+      if (ev.kind === 'floorlava' && s.tick < ev.until) {
+        const ph = warn ? 0 : Math.floor(since / sec(1.2)) + 1;
+        const tLeft = warn ? left : sec(1.2) - (since % sec(1.2));
+        if (ph < 4 && tLeft < sec(0.9)) {
+          for (let i = 0; i < W * H; i++) if (s.grid[i] === 0 && floor[i] !== F_VOID && ((i % W) + Math.floor(i / W)) % 2 === ph % 2) list.push([i, 0xff5a14, 0.3 + 0.35 * pulse]);
+        }
+      }
+    }
+    for (let i = rockN; i < this.rocks.length; i++) this.rocks[i].visible = false;
+    // casillas iluminadas (mezcla aditiva: el color hace de intensidad)
+    const n = Math.min(list.length, W * H * 2);
+    for (let k = 0; k < n; k++) {
+      const [t, c, a] = list[k];
+      this.place(this.tints, k, (t % W) + 0.5, 0.02 + k * 0.00001, Math.floor(t / W) + 0.5);
+      this.col.setHex(c).multiplyScalar(Math.max(0, Math.min(1, a)));
+      this.tints.setColorAt(k, this.col);
+    }
+    this.tints.count = n;
+    this.tints.instanceMatrix.needsUpdate = true;
+    if (this.tints.instanceColor) this.tints.instanceColor.needsUpdate = true;
+  }
+}
+
+export type World3DCtor = new (canvas: HTMLCanvasElement) => World3D;

@@ -1,6 +1,7 @@
 import * as esbuild from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { execSync } from 'node:child_process';
 import { iconPng } from './icons.mjs';
 
@@ -32,6 +33,16 @@ await esbuild.build({
   outfile: path.join(pub, 'game.js'),
 });
 
+// Modo 3D (Three.js) en un archivo aparte: solo lo descarga quien lo activa.
+await esbuild.build({
+  entryPoints: [path.join(root, 'src/client/r3d-entry.ts')],
+  bundle: true,
+  minify: true,
+  format: 'iife',
+  target: ['safari15', 'chrome100'],
+  outfile: path.join(pub, 'r3d.js'),
+});
+
 await esbuild.build({
   entryPoints: [path.join(root, 'src/server/server.ts')],
   bundle: true,
@@ -47,6 +58,10 @@ for (const f of fs.readdirSync(path.join(root, 'public'))) {
   const text = /\.(html|js|css|webmanifest)$/.test(f);
   const data = text ? fs.readFileSync(src, 'utf8').replaceAll('__VERSION__', version).replaceAll('__COMMIT__', commit).replaceAll('__BUILT__', built) : fs.readFileSync(src);
   fs.writeFileSync(path.join(pub, f), data);
+}
+// Copias comprimidas (el servidor las manda a quien acepte gzip).
+for (const f of fs.readdirSync(pub)) {
+  if (/\.(js|css|html|webmanifest)$/.test(f)) fs.writeFileSync(path.join(pub, f + '.gz'), zlib.gzipSync(fs.readFileSync(path.join(pub, f)), { level: 9 }));
 }
 for (const size of [180, 192, 512]) fs.writeFileSync(path.join(pub, 'icons', `icon-${size}.png`), iconPng(size));
 

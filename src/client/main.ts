@@ -14,6 +14,7 @@ import { Controls } from './controls.ts';
 import { Sfx } from './audio.ts';
 import { Net } from './net.ts';
 import { portrait } from './sprites.ts';
+import type { World3D, World3DCtor } from './world3d.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -771,6 +772,63 @@ muteBtn.onclick = () => {
   syncMute();
 };
 syncMute();
+
+// ---------------------------------------------------------------- modo 3D (se descarga solo si se activa)
+
+let ctor3d: Promise<World3DCtor> | null = null;
+let world3d: World3D | null = null;
+function load3d(): Promise<World3DCtor> {
+  ctor3d ??= new Promise<World3DCtor>((resolve, reject) => {
+    const v = ($<HTMLScriptElement>('game-js')?.src ?? '').split('v=')[1] ?? '';
+    const sc = document.createElement('script');
+    sc.src = 'r3d.js?v=' + v;
+    sc.onload = () => {
+      const C = (window as unknown as { CNB3D?: World3DCtor }).CNB3D;
+      if (C) resolve(C);
+      else reject(new Error('3D no disponible'));
+    };
+    sc.onerror = () => {
+      ctor3d = null;
+      reject(new Error('no se pudo descargar el 3D'));
+    };
+    document.head.append(sc);
+  });
+  return ctor3d;
+}
+const want3d = () => localStorage.getItem('mode3d') === '1';
+function sync3d(): void {
+  const on = want3d();
+  $('btn-3d').textContent = `🧊 Modo 3D: ${on ? 'Sí' : 'No'}`;
+  $('btn-3d-game').textContent = on ? '2D' : '3D';
+}
+async function set3d(on: boolean): Promise<void> {
+  localStorage.setItem('mode3d', on ? '1' : '0');
+  sync3d();
+  if (!on) {
+    renderer.attach3d(null, null);
+    return;
+  }
+  if (renderer.is3d) return;
+  try {
+    if (!world3d) {
+      const C = await load3d();
+      world3d = new C($<HTMLCanvasElement>('game3d'));
+    }
+    if (want3d()) renderer.attach3d(world3d, $<HTMLCanvasElement>('gamebg'));
+  } catch {
+    localStorage.setItem('mode3d', '0');
+    sync3d();
+    toast('No se pudo activar el 3D en este dispositivo 😕');
+  }
+}
+$('btn-3d').onclick = () => {
+  sfx.click();
+  void set3d(!want3d());
+};
+$('btn-3d-game').onclick = () => void set3d(!want3d());
+sync3d();
+if (want3d()) void set3d(true);
+
 // Cualquier toque revive el audio (iOS lo suspende al silenciar, cambiar de app, etc.).
 for (const ev of ['touchend', 'pointerup', 'keydown']) document.addEventListener(ev, () => sfx.unlock(), { capture: true, passive: true });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) sfx.wake(); });

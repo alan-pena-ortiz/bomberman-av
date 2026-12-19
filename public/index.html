@@ -16,6 +16,8 @@
   <title>CN Bomber</title>
 </head>
 <body>
+  <canvas id="gamebg"></canvas>
+  <canvas id="game3d"></canvas>
   <canvas id="game"></canvas>
   <div id="safe"></div>
 
@@ -48,6 +50,7 @@
           </select>
         </div>
         <button id="btn-create" class="btn primary">🌐 Crear sala online</button>
+        <button id="btn-3d" class="btn">🧊 Modo 3D: No</button>
         <div class="row">
           <input id="code" class="code" placeholder="CÓDIGO" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false">
           <button id="btn-join" class="btn">Unirse</button>
@@ -97,6 +100,7 @@
   <div id="ingame" class="hidden">
     <button id="btn-quit" class="corner" aria-label="Salir">✕</button>
     <button id="btn-mute" class="corner second" aria-label="Sonido">🔊</button>
+    <button id="btn-3d-game" class="corner third" aria-label="Cambiar 2D / 3D">3D</button>
     <div id="gift" class="hidden">
       <div class="gift-title">🎁 <span id="gift-msg">Ayuda a un amigo</span></div>
       <div id="gift-to" class="gift-row"></div>
@@ -106,6 +110,6 @@
   <div id="overlay" class="hidden"></div>
   <div id="toast"></div>
   <div id="reconnect" class="hidden"><span class="spin"></span> Reconectando…</div>
-  <script src="game.js?v=__VERSION__"></script>
+  <script id="game-js" src="game.js?v=__VERSION__"></script>
 </body>
 </html>

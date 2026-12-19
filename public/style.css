@@ -4,6 +4,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: #fff; overfl
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-user-select: none; user-select: none;
   -webkit-touch-callout: none; overscroll-behavior: none; }
 canvas#game { position: fixed; inset: 0; touch-action: none; display: block; }
+canvas#gamebg, canvas#game3d { position: fixed; inset: 0; display: none; pointer-events: none; }
 #safe { position: fixed; inset: 0; pointer-events: none; visibility: hidden;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 .hidden { display: none !important; }
@@ -63,6 +64,7 @@ input, select { font: 700 18px system-ui, sans-serif; border: 3px solid var(--in
   width: 40px; height: 40px; border-radius: 50%; border: 3px solid var(--ink); background: rgba(255,255,255,0.85);
   color: var(--ink); font: 900 18px system-ui; z-index: 5; padding: 0; }
 #ingame .corner.second { right: calc(env(safe-area-inset-right) + 54px); }
+#ingame .corner.third { right: calc(env(safe-area-inset-right) + 100px); font-size: 13px; }
 body.playing #ingame .corner { opacity: 0.85; }
 
 #gift { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 12px); transform: translateX(-50%); z-index: 6;

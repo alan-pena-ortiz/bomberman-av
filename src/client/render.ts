@@ -5,6 +5,7 @@ import { LAYOUT_NAMES, RULE_NAMES } from '../shared/maps.ts';
 import { getChar } from '../shared/characters.ts';
 import type { GameState, Player } from '../shared/types.ts';
 import { charSprite, puSprite, themeTiles, THEME_INFO } from './sprites.ts';
+import type { World3D } from './world3d.ts';
 
 export interface Circle { x: number; y: number; r: number }
 
@@ -98,7 +99,7 @@ export function computeLayout(w: number, h: number): Layout {
   const m = 22;
   return {
     w, h, T, bx, by, landscape,
-    hud: { x: ins.l + 6, y: ins.t + 4, w: w - ins.l - ins.r - 112, h: hudH - 8 },
+    hud: { x: ins.l + 6, y: ins.t + 4, w: w - ins.l - ins.r - 158, h: hudH - 8 },
     joy: { x: ins.l + m + R, y: cy },
     joyR: R,
     bomb: { x: w - ins.r - m - R, y: cy, r: R },
@@ -140,6 +141,10 @@ export class Renderer {
   private confettiDone = false;
   private wind: { x: number; y: number; l: number }[] = [];
   private texts: { x: number; y: number; text: string; life: number; color: string }[] = [];
+  // modo 3D: el mundo lo dibuja World3D en su lienzo; aquí quedan el fondo (otro lienzo), textos y HUD
+  private w3d: World3D | null = null;
+  private bgCanvas: HTMLCanvasElement | null = null;
+  private layers3d = false;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -159,9 +164,36 @@ export class Renderer {
     this.canvas.style.width = w + 'px';
     this.canvas.style.height = h + 'px';
     this.layout = computeLayout(w, h);
+    if (this.bgCanvas) {
+      this.bgCanvas.width = Math.round(w * this.dpr);
+      this.bgCanvas.height = Math.round(h * this.dpr);
+      this.bgCanvas.style.width = w + 'px';
+      this.bgCanvas.style.height = h + 'px';
+    }
+    this.w3d?.resize(w, h, this.dpr);
+  }
+
+  /** Activa (o quita, con null) el modo 3D. */
+  attach3d(w: World3D | null, bg: HTMLCanvasElement | null): void {
+    this.show3d(false);
+    this.w3d = w;
+    this.bgCanvas = bg;
+    this.resize();
+  }
+
+  get is3d(): boolean {
+    return !!this.w3d;
+  }
+
+  private show3d(on: boolean): void {
+    if (this.layers3d === on) return;
+    this.layers3d = on;
+    if (this.w3d) this.w3d.canvas.style.display = on ? 'block' : 'none';
+    if (this.bgCanvas) this.bgCanvas.style.display = on ? 'block' : 'none';
   }
 
   backdrop(now: number): void {
+    this.show3d(false);
     const { ctx } = this;
     const { w, h } = this.layout;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
@@ -180,6 +212,11 @@ export class Renderer {
   }
 
   draw(v: View): void {
+    if (this.w3d) {
+      this.draw3d(v);
+      return;
+    }
+    this.show3d(false);
     const base = this.layout;
     this.layout = this.zoomed(v.s, base);
     try {
@@ -512,6 +549,157 @@ export class Renderer {
 
     this.drawOverlays(v, s, drawList);
 
+    this.boardTexts(v, s, info);
+
+    ctx.restore();
+  }
+
+  /** Modo 3D: fondo en su lienzo, el mundo en WebGL y encima textos, partículas y HUD proyectados. */
+  private draw3d(v: View): void {
+    const w3 = this.w3d!;
+    this.show3d(true);
+    const L = this.layout;
+    const s = v.s;
+    const { ctx } = this;
+    const info = THEME_INFO[s.theme ?? 0] ?? THEME_INFO[0];
+    const dt = Math.min(0.05, Math.max(0, (v.now - this.lastNow) / 1000));
+    this.lastNow = v.now;
+    if (this.bgCanvas) {
+      const main = this.ctx;
+      this.ctx = this.bgCanvas.getContext('2d')!;
+      this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      this.themeBackdrop(info, v.now, dt);
+      this.ctx = main;
+    }
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.clearRect(0, 0, L.w, L.h);
+    ctx.imageSmoothingEnabled = false;
+    this.gameEffects(v, s, dt);
+    const sh = this.shakeAmt;
+    const shake = sh > 0.2 ? { x: (Math.random() - 0.5) * sh, y: (Math.random() - 0.5) * sh } : { x: 0, y: 0 };
+    this.shakeAmt *= Math.pow(0.0015, dt);
+    w3.render(v, L, shake);
+    this.overlay3d(v, s, w3);
+    this.boardTexts(v, s, info);
+    this.eventBanner(s);
+    this.drawHud(v);
+    this.drawControls(v);
+  }
+
+  private overlay3d(v: View, s: GameState, w3: World3D): void {
+    const { ctx } = this;
+    const T = this.layout.T;
+    // partículas (escombros, chispas, confeti)
+    for (const f of this.fx) {
+      const p = w3.project(f.x, f.y, 0.55);
+      const size = Math.max(2, (f.size / T) * p.s);
+      ctx.globalAlpha = Math.max(0, f.life / f.max);
+      ctx.fillStyle = f.color;
+      ctx.fillRect(p.x - size / 2, p.y - size / 2, size, size);
+    }
+    ctx.globalAlpha = 1;
+    const prev = new Map((v.prev?.players ?? []).map((p) => [p.id, p]));
+    for (const p of s.players) {
+      if (!p.alive) continue;
+      let x = p.x;
+      let y = p.y;
+      const ext = v.posOf?.(p);
+      if (ext) ({ x, y } = ext);
+      else {
+        const pp = prev.get(p.id);
+        if (pp && Math.abs(pp.x - p.x) + Math.abs(pp.y - p.y) < 1.5) {
+          x = lerp(pp.x, p.x, v.alpha);
+          y = lerp(pp.y, p.y, v.alpha);
+        }
+      }
+      const lift = p.fly > 0 ? 0.4 : 0;
+      const head = w3.project(x + 0.5, y + 0.58, 1.3 + lift);
+      if (p.stun > 0) {
+        ctx.fillStyle = '#ffe14d';
+        ctx.font = `900 ${Math.round(head.s * 0.34)}px system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        for (let i = 0; i < 3; i++) {
+          const a = v.now / 160 + (i * Math.PI * 2) / 3;
+          ctx.fillText('★', head.x + Math.cos(a) * head.s * 0.38, head.y + Math.sin(a) * head.s * 0.12);
+        }
+      }
+      if (p.curse) {
+        const icon = (CURSE_NAMES[p.curse] ?? '').split(' ')[0];
+        const cy = head.y - head.s * 0.35 + Math.sin(v.now / 140) * head.s * 0.06;
+        ctx.globalAlpha = 0.9;
+        ctx.fillStyle = 'rgba(80, 20, 120, 0.75)';
+        ctx.beginPath();
+        ctx.arc(head.x, cy, head.s * 0.26, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.font = `${Math.round(head.s * 0.36)}px system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(icon, head.x, cy);
+      }
+      if (p.id === v.meId && !p.curse) {
+        const ty = head.y - head.s * 0.05 + Math.sin(v.now / 150) * head.s * 0.05;
+        const k = head.s * 0.16;
+        ctx.fillStyle = SLOT_COLORS[p.slot];
+        ctx.strokeStyle = '#14101c';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(head.x - k, ty - k);
+        ctx.lineTo(head.x + k, ty - k);
+        ctx.lineTo(head.x, ty);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+    // textos flotantes (objetos, maldiciones, regalos)
+    for (const t of this.texts) {
+      const p = w3.project(t.x, t.y + 0.7, 1.2);
+      ctx.globalAlpha = Math.min(1, t.life / 0.5);
+      this.banner(t.text, p.x, p.y, Math.max(11, p.s * 0.36), t.color);
+    }
+    ctx.globalAlpha = 1;
+    // capas de pantalla sobre el tablero
+    const r = w3.screenRect();
+    const ev = s.ev;
+    if (evOn(s, 'invert')) {
+      ctx.strokeStyle = `rgba(255,122,216,${0.5 + 0.4 * Math.sin(v.now / 120)})`;
+      ctx.lineWidth = 5;
+      ctx.strokeRect(r.x + 2, r.y + 2, r.w - 4, r.h - 4);
+    }
+    if (ev && (ev.kind === 'wind' || ev.kind === 'tilt') && evOn(s, ev.kind)) {
+      if (this.wind.length < 40) this.wind.push({ x: Math.random() * W, y: Math.random() * H, l: 0.5 + Math.random() });
+      const dx = DX[ev.dir];
+      const dy = DY[ev.dir];
+      ctx.strokeStyle = 'rgba(230,250,255,0.55)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (const w of this.wind) {
+        w.x += dx * 0.25;
+        w.y += dy * 0.25;
+        if (w.x < -1 || w.x > W + 1 || w.y < -1 || w.y > H + 1) {
+          w.x = dx > 0 ? -0.5 : dx < 0 ? W + 0.5 : Math.random() * W;
+          w.y = dy > 0 ? -0.5 : dy < 0 ? H + 0.5 : Math.random() * H;
+        }
+        const a = w3.project(w.x, w.y, 0.7);
+        const b = w3.project(w.x - dx * w.l, w.y - dy * w.l, 0.7);
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+      }
+      ctx.stroke();
+    } else this.wind.length = 0;
+    if (this.flash > 0.01) {
+      ctx.fillStyle = `rgba(255,255,255,${this.flash * 0.6})`;
+      ctx.fillRect(r.x - 10, r.y - 10, r.w + 20, r.h + 20);
+      this.flash *= 0.85;
+    }
+  }
+
+  /** Letreros sobre el tablero: vidas al morir, ronda, regla especial y muerte súbita. */
+  private boardTexts(v: View, s: GameState, info: (typeof THEME_INFO)[number]): void {
+    const { ctx } = this;
+    const { T, bx, by } = this.layout;
     // Aviso de vidas al morir
     const me = s.players.find((p) => p.id === v.meId);
     if (me && !me.alive && s.phase === 'play' && s.tick - me.deadAt > sec(0.4)) {
@@ -541,7 +729,6 @@ export class Renderer {
       this.banner('¡MUERTE SÚBITA!', bx + (W * T) / 2, by + (H * T) / 2, T * 0.9, '#ff5252');
     }
 
-    ctx.restore();
   }
 
   /** Fondo del tema con degradado y partículas ambientales (hojas, arena, nieve, brasas...). */
@@ -1081,6 +1268,16 @@ export class Renderer {
       this.fillPlayable(s, `rgba(255,255,255,${this.flash * 0.7})`);
       this.flash *= 0.85;
     }
+    this.eventBanner(s);
+  }
+
+  /** Letrero del evento al empezar y su cuenta regresiva o lo que le queda. */
+  private eventBanner(s: GameState): void {
+    const { ctx } = this;
+    const { T, bx, by } = this.layout;
+    const BW = W * T;
+    const BH = H * T;
+    const ev = s.ev;
     if (!ev) return;
     const info = EVENT_INFO[ev.kind];
     if (!info) return;

@@ -35,7 +35,8 @@ const server = http.createServer((req, res) => {
     res.writeHead(403).end();
     return;
   }
-  fs.readFile(file, (err, data) => {
+  const gz = /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? '')) && fs.existsSync(file + '.gz');
+  fs.readFile(gz ? file + '.gz' : file, (err, data) => {
     if (err) {
       res.writeHead(404, { 'content-type': 'text/plain' }).end('404');
       return;
@@ -45,6 +46,7 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, {
       'content-type': TYPES[ext] ?? 'application/octet-stream',
       'cache-control': noCache ? 'no-cache' : 'public, max-age=3600',
+      ...(gz ? { 'content-encoding': 'gzip', vary: 'Accept-Encoding' } : {}),
       'x-cnb': '1', // marca de que responde el juego (y no la pantalla de "despertando" de Render)
     });
     res.end(data);
